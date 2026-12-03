@@ -936,3 +936,103 @@ def test_abort_during_bt_goal_send_cancels_goal_once_handle_is_stored():
     assert cancel_calls == [True]
     assert aborted is True
     assert message == 'Mission aborted by operator.'
+
+
+def _review_harness(reviews, refinements=1):
+    node, goal_handle, _timers, statuses, lifecycle = _mission_harness(_PendingFuture())
+    node.params.plan_review_max_refinements = refinements
+    payload = SimpleNamespace(
+        status_code=0, SUCCESS=0, payload_json='{"waypoints": "1,2,0"}', reasoning=''
+    )
+    reviews = list(reviews)
+    published = []
+    executed = []
+
+    async def create_payload(*_args, **_kwargs):
+        return payload
+
+    async def review_plan(*_args, **_kwargs):
+        return reviews.pop(0)
+
+    async def refine_rejected_plan(_tree, _goal, gather_result, *_args):
+        return gather_result, payload
+
+    async def await_operator_decision(session_id, _tree_id):
+        node._operator_feedback[session_id] = 'take the other path'
+        return False
+
+    async def execute_behavior_tree(*_args):
+        executed.append(True)
+        return 1, 'done', False
+
+    node._create_payload = create_payload
+    node._review_plan = review_plan
+    node._refine_rejected_plan = refine_rejected_plan
+    node._requires_operator_accept = lambda _goal: True
+    node._build_pending_plan = lambda *_args, **_kwargs: {'session_id': 'session-8'}
+    node._publish_pending_plan = published.append
+    node._await_operator_decision = await_operator_decision
+    node._execute_behavior_tree = execute_behavior_tree
+    return node, goal_handle, statuses, lifecycle, published, executed
+
+
+def test_operator_refined_plan_crossing_stairs_is_not_executed():
+    stair_finding = {
+        'guard': 'osm_steps',
+        'description': 'gps_waypoints segment 1 approaches OSM steps way 42 within 1.0 m',
+    }
+    node, goal_handle, statuses, lifecycle, published, executed = _review_harness(
+        [
+            {'status': 'pass', 'findings': [], 'recommended_action': 'submit_to_operator'},
+            {'status': 'reject', 'findings': [stair_finding], 'recommended_action': 'block'},
+        ]
+    )
+
+    result = asyncio.run(node._execute_mission(goal_handle))
+
+    assert executed == []
+    assert len(published) == 1
+    assert result.accepted is False
+    assert 'approaches OSM steps way 42' in result.outcome_message
+    assert 'FAILED' in lifecycle
+
+
+@pytest.mark.parametrize(
+    'review',
+    [
+        {
+            'status': 'reject',
+            'findings': [
+                {
+                    'guard': 'allowed_polygon',
+                    'description': 'Waypoint is outside the allowed mission polygon.',
+                }
+            ],
+            'recommended_action': 'regenerate',
+        },
+        {'status': 'reject', 'findings': [], 'recommended_action': 'block'},
+    ],
+)
+def test_plan_with_guard_finding_or_block_action_is_not_executed(review):
+    node, goal_handle, statuses, lifecycle, published, executed = _review_harness(
+        [review, review]
+    )
+
+    result = asyncio.run(node._execute_mission(goal_handle))
+
+    assert executed == []
+    assert published == []
+    assert result.accepted is False
+    assert result.outcome_message.startswith('Plan blocked by safety checks:')
+    assert 'FAILED' in lifecycle
+
+
+def test_llm_only_rejection_still_goes_to_operator():
+    review = {
+        'status': 'warn',
+        'findings': [{'severity': 'warning', 'description': 'Check the route.'}],
+        'recommended_action': 'submit_to_operator',
+    }
+    assert not MissionCoordinatorNode._route_is_blocked(
+        SimpleNamespace(status_code=0, SUCCESS=0), review
+    )
