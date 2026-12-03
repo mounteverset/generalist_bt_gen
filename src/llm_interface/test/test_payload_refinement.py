@@ -983,3 +983,68 @@ def test_multimodal_payload_preserves_response_metadata():
     }
 
     assert node._invoke_multimodal_payload('prompt', ['image.png']) is response
+
+
+def _coercion_node():
+    return LLMInterfaceNode.__new__(LLMInterfaceNode)
+
+
+def test_map_waypoint_coercion_keeps_each_waypoint():
+    node = _coercion_node()
+
+    assert node._coerce_waypoints_value('1,2; 3,4') == '1.0,2.0,0.0; 3.0,4.0,0.0'
+    assert node._coerce_waypoints_value('1.0,2.0;3.0,4.0;5.0,6.0') == (
+        '1.0,2.0,0.0; 3.0,4.0,0.0; 5.0,6.0,0.0'
+    )
+    assert node._coerce_waypoints_value('1,2,0.5; 3,4,1.0') == '1.0,2.0,0.5; 3.0,4.0,1.0'
+    assert node._coerce_waypoints_value('[1,2,0.5]\n(3, 4)|5,6,1;') == (
+        '1.0,2.0,0.5; 3.0,4.0,0.0; 5.0,6.0,1.0'
+    )
+    assert node._coerce_waypoints_value('[[1,2,0],[3,4,0]]') == '1.0,2.0,0.0; 3.0,4.0,0.0'
+
+
+def test_map_waypoint_coercion_rejects_malformed_routes():
+    node = _coercion_node()
+
+    assert node._coerce_waypoints_value('1,2,0; garbage') is None
+    assert node._coerce_waypoints_value('1,,2') is None
+    assert node._coerce_waypoints_value('1,2,3,4') is None
+    assert node._coerce_waypoints_value('nan,1') is None
+    assert node._coerce_waypoints_value([{'x': 'abc', 'y': 1}]) is None
+    assert node._coerce_waypoints_value([{'x': 1, 'y': 2}, {'x': 'abc', 'y': 1}]) is None
+    assert node._coerce_waypoints_value([[1, 2, 0, 9]]) is None
+    assert node._coerce_waypoints_value(['1,2,0; 3,4,0']) is None
+    assert node._coerce_waypoints_value([{'x': 1, 'y': 2, 'yaw': 'north'}]) is None
+
+
+def test_malformed_map_route_fails_contract_check_instead_of_being_rewritten():
+    node = _coercion_node()
+    contract = {
+        'waypoints': {
+            'type': 'string',
+            'required': True,
+            'schema': {
+                'type': 'string',
+                'pattern': (
+                    r'^-?\d+(\.\d+)?,-?\d+(\.\d+)?,-?\d+(\.\d+)?'
+                    r'(;\s*-?\d+(\.\d+)?,-?\d+(\.\d+)?,-?\d+(\.\d+)?)*$'
+                ),
+            },
+        }
+    }
+
+    coerced = node._coerce_payload_to_contract({'waypoints': '1,2,0; garbage'}, contract)
+
+    assert coerced['waypoints'] == '1,2,0; garbage'
+    assert generated_payload_errors(coerced, contract)
+
+
+def test_gps_waypoint_coercion_rejects_malformed_tokens():
+    node = _coercion_node()
+
+    assert node._coerce_gps_waypoints_value('48.1,11.2; nope; 48.3,11.4') is None
+    assert node._coerce_gps_waypoints_value(['48.1,11.2', 'nope']) is None
+    assert node._coerce_gps_waypoints_value('48.1,nan') is None
+    assert node._coerce_gps_waypoints_value('48.1,11.2; 48.3,11.4;') == (
+        '48.1,11.2,0.0,0.0; 48.3,11.4,0.0,0.0'
+    )

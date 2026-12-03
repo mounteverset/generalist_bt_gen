@@ -1612,15 +1612,25 @@ class LLMInterfaceNode(Node):
             text = value.strip()
             if not text:
                 return None
-            # Already close to contract: normalize separators.
+            # Formatting variants only: each ';'-separated token must be one waypoint
+            # of 2 or 3 numbers. Any malformed token rejects the whole value so the
+            # contract check fails instead of the route being silently rewritten.
             normalized = text.replace('\n', ';').replace('|', ';')
-            matches = re.findall(
-                r'(-?\d+(?:\.\d+)?)\s*[,;]\s*(-?\d+(?:\.\d+)?)\s*[,;]\s*(-?\d+(?:\.\d+)?)',
-                normalized,
-            )
-            if matches:
-                return '; '.join(f"{x},{y},{yaw}" for x, y, yaw in matches)
-            return None
+            normalized = re.sub(r'[\]\)]\s*,\s*[\[\(]', ';', normalized)
+            triples: List[str] = []
+            for token in normalized.split(';'):
+                cleaned = token.strip()
+                for bracket in '[]()':
+                    cleaned = cleaned.replace(bracket, '')
+                if not cleaned.strip():
+                    continue
+                triplet = self._waypoint_triplet_from_item(
+                    [part.strip() for part in cleaned.split(',')]
+                )
+                if triplet is None:
+                    return None
+                triples.append(','.join(triplet))
+            return '; '.join(triples) if triples else None
         if isinstance(value, dict):
             nested = (
                 value.get('waypoints')
@@ -1638,7 +1648,7 @@ class LLMInterfaceNode(Node):
             for item in value:
                 triplet = self._waypoint_triplet_from_item(item)
                 if triplet is None:
-                    continue
+                    return None
                 triples.append(f"{triplet[0]},{triplet[1]},{triplet[2]}")
             if triples:
                 return '; '.join(triples)
@@ -1650,9 +1660,12 @@ class LLMInterfaceNode(Node):
         if isinstance(value, str):
             tokens = []
             for token in value.replace('\n', ';').replace('|', ';').split(';'):
+                if not token.strip():
+                    continue
                 converted = self._gps_waypoint_tuple_from_item(token.strip())
-                if converted is not None:
-                    tokens.append(','.join(converted))
+                if converted is None:
+                    return None
+                tokens.append(','.join(converted))
             return '; '.join(tokens) if tokens else None
         if isinstance(value, dict):
             nested = (
@@ -1669,8 +1682,9 @@ class LLMInterfaceNode(Node):
             tokens = []
             for item in value:
                 converted = self._gps_waypoint_tuple_from_item(item)
-                if converted is not None:
-                    tokens.append(','.join(converted))
+                if converted is None:
+                    return None
+                tokens.append(','.join(converted))
             return '; '.join(tokens) if tokens else None
         return None
 
@@ -1689,6 +1703,8 @@ class LLMInterfaceNode(Node):
             try:
                 numbers = [float(value) for value in values]
             except (TypeError, ValueError):
+                return None
+            if not all(math.isfinite(number) for number in numbers):
                 return None
             latitude, longitude = numbers[:2]
             altitude = numbers[2] if len(numbers) == 4 else 0.0
@@ -1742,10 +1758,10 @@ class LLMInterfaceNode(Node):
     def _waypoint_triplet_from_item(self, item) -> Optional[Tuple[str, str, str]]:
         if isinstance(item, str):
             converted = self._coerce_waypoints_value(item)
-            if not converted:
+            # One list item must hold exactly one waypoint.
+            if not converted or ';' in converted:
                 return None
-            first = converted.split(';', 1)[0].strip()
-            parts = [p.strip() for p in first.split(',')]
+            parts = [p.strip() for p in converted.split(',')]
             if len(parts) != 3:
                 return None
             return parts[0], parts[1], parts[2]
@@ -1777,15 +1793,21 @@ class LLMInterfaceNode(Node):
                 yaw = 0.0
             if x is None or y is None:
                 return None
-            return str(self._as_float(x, 0.0)), str(self._as_float(y, 0.0)), str(
-                self._as_float(yaw, 0.0)
-            )
-        if isinstance(item, list) and len(item) >= 2:
-            x = self._as_float(item[0], 0.0)
-            y = self._as_float(item[1], 0.0)
-            yaw = self._as_float(item[2], 0.0) if len(item) >= 3 else 0.0
-            return str(x), str(y), str(yaw)
+            return self._finite_float_strings(x, y, yaw)
+        if isinstance(item, list) and len(item) in (2, 3):
+            return self._finite_float_strings(*item, *([0.0] if len(item) == 2 else []))
         return None
+
+    @staticmethod
+    def _finite_float_strings(*values) -> Optional[Tuple[str, ...]]:
+        """Return the values as float strings, or None if any is not a finite number."""
+        try:
+            numbers = [float(value) for value in values]
+        except (TypeError, ValueError):
+            return None
+        if not all(math.isfinite(number) for number in numbers):
+            return None
+        return tuple(str(number) for number in numbers)
 
     def _coerce_point_list_value(self, value) -> Optional[str]:
         if value is None:
