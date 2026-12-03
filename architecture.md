@@ -178,7 +178,14 @@ Important runtime details:
 - A rejected plan with feedback does not change the BT XML. It causes another
   context gather and payload-generation pass for the same selected tree.
 - Abort during BT execution calls `cancel_goal_async()` on the active
-  `ExecuteTree` goal.
+  `ExecuteTree` goal. Abort during mission validation, tree selection, context
+  gathering, payload generation, or plan review cancels the pending request and
+  ends the mission as canceled. A `MissionCommand` cancel request is handled the
+  same way.
+- Every coordinator service call has a timeout (`llm_timeout_sec` for the
+  mission reasoner, `selection_timeout_sec`, `payload_timeout_sec`,
+  `plan_review_timeout_sec`), so an unresponsive service cannot block the
+  coordinator.
 - On BT `FAILURE`, `bt_executor` aborts the `ExecuteTree` action result and
   publishes "Mission failed. Awaiting mission coordinator instructions." It does
   not invoke an LLM, update XML, or restart itself.
