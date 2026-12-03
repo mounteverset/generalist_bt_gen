@@ -2,8 +2,6 @@
 
 #include "robot_actions/common.hpp"
 
-#include <rclcpp/wait_for_message.hpp>
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -92,8 +90,6 @@ BT::NodeStatus GetCurrentPose::tick()
   }
   const auto timeout_ms = std::max(0, getInput<int>("odom_timeout_ms").value_or(1000));
 
-  auto wait_node = make_wait_node();
-
   double x = 0.0;
   double y = 0.0;
   double yaw = 0.0;
@@ -101,15 +97,14 @@ BT::NodeStatus GetCurrentPose::tick()
 
   bool have_pose = false;
   if (!pose_topic.empty()) {
-    geometry_msgs::msg::PoseWithCovarianceStamped pose_msg;
-    const bool received = rclcpp::wait_for_message<geometry_msgs::msg::PoseWithCovarianceStamped>(
-      pose_msg, wait_node, pose_topic, std::chrono::milliseconds(pose_timeout_ms),
-      rclcpp::SystemDefaultsQoS());
-    if (received) {
-      x = pose_msg.pose.pose.position.x;
-      y = pose_msg.pose.pose.position.y;
-      yaw = yaw_from_pose(pose_msg);
-      frame_id = pose_msg.header.frame_id;
+    pose_cache_.ensure_subscribed(node_, pose_topic, rclcpp::SystemDefaultsQoS());
+    const auto pose_timeout = std::chrono::milliseconds(pose_timeout_ms);
+    const auto pose_msg = pose_cache_.fresh(pose_timeout, pose_timeout);
+    if (pose_msg) {
+      x = pose_msg->pose.pose.position.x;
+      y = pose_msg->pose.pose.position.y;
+      yaw = yaw_from_pose(*pose_msg);
+      frame_id = pose_msg->header.frame_id;
       have_pose = true;
     } else {
       RCLCPP_WARN(
@@ -118,21 +113,20 @@ BT::NodeStatus GetCurrentPose::tick()
     }
   }
   if (!have_pose) {
-    nav_msgs::msg::Odometry odom_msg;
-    const bool received = rclcpp::wait_for_message<nav_msgs::msg::Odometry>(
-      odom_msg, wait_node, odom_topic, std::chrono::milliseconds(timeout_ms),
-      rclcpp::SystemDefaultsQoS());
-    if (!received) {
+    odom_cache_.ensure_subscribed(node_, odom_topic, rclcpp::SystemDefaultsQoS());
+    const auto odom_timeout = std::chrono::milliseconds(timeout_ms);
+    const auto odom_msg = odom_cache_.fresh(odom_timeout, odom_timeout);
+    if (!odom_msg) {
       RCLCPP_ERROR(
         get_logger(), "GetCurrentPose -> no odometry received on '%s' within %d ms.",
         odom_topic.c_str(), timeout_ms);
       return BT::NodeStatus::FAILURE;
     }
 
-    x = odom_msg.pose.pose.position.x;
-    y = odom_msg.pose.pose.position.y;
-    yaw = yaw_from_odom(odom_msg);
-    frame_id = odom_msg.header.frame_id;
+    x = odom_msg->pose.pose.position.x;
+    y = odom_msg->pose.pose.position.y;
+    yaw = yaw_from_odom(*odom_msg);
+    frame_id = odom_msg->header.frame_id;
   }
 
   if (frame_id.empty()) {
@@ -166,17 +160,6 @@ BT::NodeStatus GetCurrentPose::tick()
       x, y, yaw, frame_id.c_str());
   }
   return BT::NodeStatus::SUCCESS;
-}
-
-rclcpp::Node::SharedPtr GetCurrentPose::make_wait_node() const
-{
-  rclcpp::NodeOptions options;
-  options.context(node_->get_node_options().context());
-  options.use_global_arguments(false);
-  options.start_parameter_services(false);
-  options.start_parameter_event_publisher(false);
-  return std::make_shared<rclcpp::Node>(
-    "get_current_pose_wait_node", node_->get_namespace(), options);
 }
 
 double GetCurrentPose::yaw_from_quaternion(const geometry_msgs::msg::Quaternion & q)

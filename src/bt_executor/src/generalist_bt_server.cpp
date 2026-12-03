@@ -62,6 +62,9 @@ void GeneralistBehaviorTreeServer::onTreeCreated(BT::Tree & tree)
   }
   const auto payload = goalPayload();
   auto blackboard = tree.rootBlackboard();
+  last_status_text_.clear();
+  last_active_name_.clear();
+  last_feedback_.clear();
 
   blackboard->set<std::string>("logfile_path", "/tmp/mission_temp_log.txt");
   blackboard->set("user_command", payload);
@@ -80,10 +83,16 @@ std::optional<BT::NodeStatus> GeneralistBehaviorTreeServer::onLoopAfterTick(BT::
   last_tick_status_ = status;
 
   const auto status_string = "BT status: " + BT::toStr(status, true);
-  publish_executor_status(status_string);
+  if (status_string != last_status_text_) {
+    last_status_text_ = status_string;
+    publish_executor_status(status_string);
+  }
 
   const auto active_name = tree().rootNode() ? tree().rootNode()->name() : std::string("unknown");
-  publish_active_node(active_name);
+  if (active_name != last_active_name_) {
+    last_active_name_ = active_name;
+    publish_active_node(active_name);
+  }
 
   if (status == BT::NodeStatus::FAILURE) {
     RCLCPP_WARN(node()->get_logger(), "Tree reported FAILURE. Stopping execution.");
@@ -117,6 +126,11 @@ std::optional<std::string> GeneralistBehaviorTreeServer::onTreeExecutionComplete
 std::optional<std::string> GeneralistBehaviorTreeServer::onLoopFeedback()
 {
   std::string feedback = "Status=" + BT::toStr(last_tick_status_, true);
+  // The coordinator republishes every feedback message on the status topic.
+  if (feedback == last_feedback_) {
+    return std::nullopt;
+  }
+  last_feedback_ = feedback;
   return feedback;
 }
 

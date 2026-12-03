@@ -36,6 +36,10 @@ private:
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr active_node_publisher_;
 
   BT::NodeStatus last_tick_status_{BT::NodeStatus::IDLE};
+  // Last published values; the loop runs at tick_frequency, so only changes are sent.
+  std::string last_status_text_;
+  std::string last_active_name_;
+  std::string last_feedback_;
 };
 
 }  // namespace bt_executor

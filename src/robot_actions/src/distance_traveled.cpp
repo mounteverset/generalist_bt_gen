@@ -2,8 +2,6 @@
 
 #include "robot_actions/common.hpp"
 
-#include <rclcpp/wait_for_message.hpp>
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -59,9 +57,8 @@ BT::NodeStatus DistanceTraveled::onStart()
     return BT::NodeStatus::FAILURE;
   }
 
-  wait_node_ = make_wait_node();
-  odom_sub_ = wait_node_->create_subscription<nav_msgs::msg::Odometry>(
-    odom_topic_, rclcpp::SystemDefaultsQoS(), [](nav_msgs::msg::Odometry::SharedPtr) {});
+  // Reuse the subscription across photo intervals; only a new topic re-subscribes.
+  odom_cache_.ensure_subscribed(node_, odom_topic_, rclcpp::SystemDefaultsQoS());
 
   if (enable_debug_logging_) {
     RCLCPP_INFO(
@@ -78,8 +75,6 @@ BT::NodeStatus DistanceTraveled::onRunning()
 
 void DistanceTraveled::onHalted()
 {
-  odom_sub_.reset();
-  wait_node_.reset();
   reset_measurement_state();
 }
 
@@ -137,32 +132,14 @@ BT::NodeStatus DistanceTraveled::update_distance()
 
 bool DistanceTraveled::read_next_odom(Pose2D & pose)
 {
-  if (!odom_sub_) {
+  const auto odom_msg = odom_cache_.next(std::chrono::milliseconds(odom_timeout_ms_));
+  if (!odom_msg) {
     return false;
   }
 
-  nav_msgs::msg::Odometry odom_msg;
-  const auto timeout = std::chrono::milliseconds(odom_timeout_ms_);
-  const bool received = rclcpp::wait_for_message<nav_msgs::msg::Odometry>(
-    odom_msg, odom_sub_, wait_node_->get_node_options().context(), timeout);
-  if (!received) {
-    return false;
-  }
-
-  pose.x = odom_msg.pose.pose.position.x;
-  pose.y = odom_msg.pose.pose.position.y;
+  pose.x = odom_msg->pose.pose.position.x;
+  pose.y = odom_msg->pose.pose.position.y;
   return true;
-}
-
-rclcpp::Node::SharedPtr DistanceTraveled::make_wait_node() const
-{
-  rclcpp::NodeOptions options;
-  options.context(node_->get_node_options().context());
-  options.use_global_arguments(false);
-  options.start_parameter_services(false);
-  options.start_parameter_event_publisher(false);
-  return std::make_shared<rclcpp::Node>(
-    "distance_traveled_wait_node", node_->get_namespace(), options);
 }
 
 double DistanceTraveled::distance_between(const Pose2D & a, const Pose2D & b) const
