@@ -55,6 +55,7 @@ add_library(${PROJECT_NAME} SHARED
   src/restart_node.cpp
   src/parse_waypoints.cpp
   src/parse_gps_waypoints.cpp
+  src/map_waypoint_utils.cpp
   src/publish_waypoint_markers.cpp
   src/plugin_registration.cpp
 )
@@ -94,6 +95,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_distance_traveled_wait_set test/test_distance_traveled_wait_set.cpp)
   target_link_libraries(test_distance_traveled_wait_set ${PROJECT_NAME})
+
+  ament_add_gtest(test_map_waypoint_utils test/test_map_waypoint_utils.cpp)
+  target_link_libraries(test_map_waypoint_utils ${PROJECT_NAME})
 endif()
 
 ament_export_dependencies(${dependencies})

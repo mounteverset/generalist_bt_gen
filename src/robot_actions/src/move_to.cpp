@@ -1,14 +1,13 @@
 #include "robot_actions/move_to.hpp"
 
 #include "robot_actions/common.hpp"
+#include "robot_actions/map_waypoint_utils.hpp"
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <sstream>
 #include <string>
-#include <vector>
 
 namespace robot_actions
 {
@@ -67,42 +66,18 @@ std::string trim_copy(const std::string & input)
   return std::string(front, back);
 }
 
-bool parse_pose_string(const std::string & raw, double & x, double & y, double & yaw)
-{
-  std::string cleaned = raw;
-  cleaned.erase(std::remove_if(cleaned.begin(), cleaned.end(),
-    [](unsigned char c) {return c == '[' || c == ']' || c == '(' || c == ')';}), cleaned.end());
-
-  std::stringstream ss(cleaned);
-  std::string token;
-  std::vector<double> values;
-  while (std::getline(ss, token, ',')) {
-    auto trimmed = trim_copy(token);
-    if (trimmed.empty()) {
-      continue;
-    }
-    try {
-      values.push_back(std::stod(trimmed));
-    } catch (const std::exception &) {
-      return false;
-    }
-  }
-
-  if (values.size() < 2) {
-    return false;
-  }
-
-  x = values[0];
-  y = values[1];
-  yaw = values.size() >= 3 ? values[2] : 0.0;
-  return true;
-}
-
 }  // namespace
 
 bool MoveTo::setGoal(Goal & goal)
 {
-  const auto pose_str = getInput<std::string>("pose").value_or("0,0,0");
+  // Never fall back to a default pose: a missing or malformed pose would send
+  // the robot to the map origin. Returning false fails the node (INVALID_GOAL).
+  const auto pose_input = getInput<std::string>("pose");
+  if (!pose_input || trim_copy(pose_input.value()).empty()) {
+    RCLCPP_ERROR(get_logger(), "MoveTo → Missing or empty 'pose' input; no goal sent.");
+    return false;
+  }
+  const auto & pose_str = pose_input.value();
   auto frame_id = trim_copy(getInput<std::string>("frame_id").value_or(""));
   if (frame_id.empty()) {
     frame_id = default_goal_frame_id_;
@@ -121,8 +96,11 @@ bool MoveTo::setGoal(Goal & goal)
   double y = 0.0;
   double theta = 0.0;
 
-  if (!parse_pose_string(pose_str, x, y, theta)) {
-    RCLCPP_WARN(get_logger(), "MoveTo → Invalid pose string '%s', using defaults.", pose_str.c_str());
+  if (!parse_map_waypoint(pose_str, x, y, theta)) {
+    RCLCPP_ERROR(
+      get_logger(), "MoveTo → Invalid pose string '%s' (expected 'x,y' or 'x,y,yaw'); "
+      "no goal sent.", pose_str.c_str());
+    return false;
   }
 
   goal.pose.pose.position.x = x;
@@ -193,6 +171,11 @@ BT::NodeStatus MoveTo::onFailure(BT::ActionNodeErrorCode error)
       "This usually means the navigation server rejected the goal frame or current state.",
       BT::toStr(error), last_goal_x_, last_goal_y_, last_goal_theta_,
       last_goal_frame_id_.c_str(), action_name_.c_str());
+  } else if (error == BT::ActionNodeErrorCode::INVALID_GOAL) {
+    RCLCPP_ERROR(
+      get_logger(),
+      "MoveTo → action failure: %s (the 'pose' input was missing or malformed; "
+      "no goal was sent to Nav2).", BT::toStr(error));
   } else {
     RCLCPP_ERROR(get_logger(), "MoveTo → action failure: %s", BT::toStr(error));
   }
