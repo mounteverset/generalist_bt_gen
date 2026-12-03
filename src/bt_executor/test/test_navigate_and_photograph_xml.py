@@ -33,15 +33,15 @@ def test_navigate_and_photograph_odom_topic_is_executor_configuration():
         item for item in metadata['trees']
         if item['id'] == 'navigate_and_photograph.xml'
     )
-    executor_params = yaml.safe_load(
-        (
-            ROOT
-            / 'src'
-            / 'generalist_bringup'
-            / 'config'
-            / 'bt_executor_params.yaml'
-        ).read_text()
-    )['bt_action_server']['ros__parameters']
+    # Effective bringup parameters: the bt_executor base file plus the bringup overrides.
+    executor_params = {}
+    for path in (
+        ROOT / 'src' / 'bt_executor' / 'config' / 'bt_executor_params.yaml',
+        ROOT / 'src' / 'generalist_bringup' / 'config' / 'bt_executor_overrides.yaml',
+    ):
+        executor_params.update(
+            yaml.safe_load(path.read_text())['bt_action_server']['ros__parameters']
+        )
 
     assert 'odom_topic' not in tree['blackboard_contract']
     assert executor_params['distance_traveled_odom_topic']
