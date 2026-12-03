@@ -232,13 +232,34 @@ def _segment_distance_m(
     )
 
 
+def _gps_fix_point(context: Mapping[str, Any]) -> tuple[float, float] | None:
+    gps = _context_value(context, "GPS_FIX", "gps_fix")
+    if not isinstance(gps, Mapping):
+        return None
+    try:
+        point = float(gps["latitude"]), float(gps["longitude"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return point if all(math.isfinite(value) for value in point) else None
+
+
 def gps_stairway_errors(payload: Any, context: Mapping[str, Any]) -> list[str]:
+    """Check the GPS route, including the leg from the robot's GPS_FIX, against OSM steps.
+
+    Each leg is treated as a straight line between waypoints; this approximates
+    the path Nav2 plans between them.
+    """
     raw = payload.get("gps_waypoints") if isinstance(payload, dict) else None
-    if not isinstance(raw, str):
+    if not isinstance(raw, str) or not raw.strip():
         return []
     osm = _context_value(context, "OSM_CONTEXT", "osm_context")
     if not isinstance(osm, Mapping):
-        return []
+        # Fail closed, except for a declared non-ground platform (e.g. a boat),
+        # which stairs cannot block.
+        platform = str(_context_value(context, "platform_type", "PLATFORM_TYPE") or "")
+        if platform and not platform.lower().startswith("ground"):
+            return []
+        return ["OSM_CONTEXT missing; cannot verify GPS route against stairways"]
     if osm.get("status") == "unavailable":
         return ["OSM_CONTEXT unavailable; cannot verify GPS route against stairways"]
     steps = osm.get("steps_features")
@@ -273,6 +294,19 @@ def gps_stairway_errors(payload: Any, context: Mapping[str, Any]) -> list[str]:
         )
         if distance_m > radius_m - STAIR_CLEARANCE_M:
             return [f"gps_waypoints entry {index} lies outside OSM stairway query coverage"]
+    start = _gps_fix_point(context)
+    if start is not None and math.hypot(
+        (start[0] - center_lat) * 111_195.0,
+        (start[1] - center_lon) * longitude_scale,
+    ) > radius_m - STAIR_CLEARANCE_M:
+        return ["robot GPS_FIX lies outside OSM stairway query coverage"]
+    # (segment number, start, end); segment 0 is the robot's position to entry 1.
+    legs = [
+        (index + 1, route[index][:2], route[min(index + 1, len(route) - 1)][:2])
+        for index in range(max(1, len(route) - 1))
+    ]
+    if start is not None:
+        legs.insert(0, (0, start, route[0][:2]))
 
     for stair in steps:
         if not isinstance(stair, Mapping):
@@ -289,14 +323,13 @@ def gps_stairway_errors(payload: Any, context: Mapping[str, Any]) -> list[str]:
             math.isfinite(value) for point in stair_points for value in point
         ):
             return [f"OSM steps way {stair.get('osm_id', 'unknown')} lacks valid geometry"]
-        for index in range(max(1, len(route) - 1)):
-            start = route[index][:2]
-            end = route[min(index + 1, len(route) - 1)][:2]
+        for segment, leg_start, leg_end in legs:
             for first, second in zip(stair_points, stair_points[1:]):
-                if _segment_distance_m(start, end, first, second) <= STAIR_CLEARANCE_M:
+                if _segment_distance_m(leg_start, leg_end, first, second) <= STAIR_CLEARANCE_M:
                     return [
-                        f"gps_waypoints segment {index + 1} approaches OSM steps way "
+                        f"gps_waypoints segment {segment} approaches OSM steps way "
                         f"{stair.get('osm_id', 'unknown')} within {STAIR_CLEARANCE_M:g} m"
+                        + (" (robot start to entry 1)" if segment == 0 else "")
                     ]
     return []
 

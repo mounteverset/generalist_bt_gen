@@ -83,3 +83,45 @@ def test_route_outside_stairway_query_coverage_is_rejected():
     errors = generated_payload_errors(payload, CONTRACT, {'OSM_CONTEXT': OSM_CONTEXT})
 
     assert any('outside OSM stairway query coverage' in error for error in errors)
+
+
+def test_leg_from_robot_start_to_first_waypoint_crossing_stairs_is_rejected():
+    # Both waypoints are clear of the stairs, but the robot starts on the other side.
+    payload = {'gps_waypoints': '48.28475,11.60715,0.0,0.0; 48.28470,11.60725,0.0,0.0'}
+    context = {
+        'OSM_CONTEXT': OSM_CONTEXT,
+        'GPS_FIX': {'latitude': 48.28485, 'longitude': 11.60695},
+    }
+
+    errors = generated_payload_errors(payload, CONTRACT, context)
+
+    assert errors == [
+        'gps_waypoints segment 0 approaches OSM steps way 485792666 within 1.5 m '
+        '(robot start to entry 1)'
+    ]
+    assert not generated_payload_errors(payload, CONTRACT, {'OSM_CONTEXT': OSM_CONTEXT})
+
+
+def test_robot_start_outside_stairway_query_coverage_is_rejected():
+    payload = {'gps_waypoints': '48.28475,11.60715,0.0,0.0'}
+    context = {
+        'OSM_CONTEXT': OSM_CONTEXT,
+        'GPS_FIX': {'latitude': 48.40, 'longitude': 11.6071},
+    }
+
+    assert generated_payload_errors(payload, CONTRACT, context) == [
+        'robot GPS_FIX lies outside OSM stairway query coverage'
+    ]
+
+
+def test_gps_route_without_osm_context_fails_closed():
+    payload = {'gps_waypoints': '48.28475,11.60715,0.0,0.0'}
+
+    assert generated_payload_errors(payload, CONTRACT, {}) == [
+        'OSM_CONTEXT missing; cannot verify GPS route against stairways'
+    ]
+    # Stairs cannot block a declared non-ground platform such as the BlueBoat.
+    assert not generated_payload_errors(
+        payload, CONTRACT, {'platform_type': 'water_surface_vessel'}
+    )
+    assert generated_payload_errors(payload, CONTRACT, {'platform_type': 'ground_rover'})

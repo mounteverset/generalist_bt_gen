@@ -71,6 +71,36 @@ def test_rejects_gps_segment_crossing_osm_stairs():
     assert '485792666' in findings[0]['description']
 
 
+def test_stairs_on_robot_start_leg_point_at_first_waypoint():
+    findings = deterministic_plan_findings(
+        {
+            'payload_json': {
+                'gps_waypoints': '48.28475,11.60715,0.0,0.0; 48.28470,11.60725,0.0,0.0'
+            },
+            'context_snapshot': {
+                'GPS_FIX': {'latitude': 48.28485, 'longitude': 11.60695},
+                'OSM_CONTEXT': {
+                    'center': {'lat': 48.2848, 'lon': 11.6071},
+                    'radius_m': 1200.0,
+                    'steps_features': [
+                        {
+                            'osm_id': 485792666,
+                            'coordinates': [
+                                {'lat': 48.2848323, 'lon': 11.6070147},
+                                {'lat': 48.2848002, 'lon': 11.6070885},
+                            ],
+                        }
+                    ],
+                },
+            },
+        }
+    )
+
+    assert findings[0]['guard'] == 'osm_steps'
+    assert findings[0]['waypoint_indices'] == [1]
+    assert 'robot start to entry 1' in findings[0]['description']
+
+
 def test_llm_reviewer_sees_stairway_findings_before_deciding():
     source = (
         Path(__file__).resolve().parents[1] / 'plan_reviewer' / 'node.py'
