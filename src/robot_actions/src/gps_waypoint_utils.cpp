@@ -1,7 +1,8 @@
 #include "robot_actions/gps_waypoint_utils.hpp"
 
+#include "robot_actions/waypoint_string_utils.hpp"
+
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <sstream>
 #include <string>
@@ -9,23 +10,6 @@
 
 namespace robot_actions
 {
-
-namespace
-{
-
-std::string trim_copy(const std::string & input)
-{
-  const auto front = std::find_if_not(
-    input.begin(), input.end(), [](unsigned char c) {return std::isspace(c);});
-  const auto back = std::find_if_not(
-    input.rbegin(), input.rend(), [](unsigned char c) {return std::isspace(c);}).base();
-  if (front >= back) {
-    return {};
-  }
-  return std::string(front, back);
-}
-
-}  // namespace
 
 bool parse_gps_waypoint(const std::string & raw, GpsWaypoint & waypoint)
 {
@@ -74,21 +58,7 @@ bool parse_gps_waypoint(const std::string & raw, GpsWaypoint & waypoint)
 
 std::vector<std::string> split_gps_waypoints(const std::string & raw)
 {
-  std::string cleaned = trim_copy(raw);
-  if (cleaned.size() >= 2 && cleaned.front() == '[' && cleaned.back() == ']') {
-    cleaned = cleaned.substr(1, cleaned.size() - 2);
-  }
-
-  std::vector<std::string> waypoints;
-  std::stringstream stream(cleaned);
-  std::string token;
-  while (std::getline(stream, token, ';')) {
-    const auto trimmed = trim_copy(token);
-    if (!trimmed.empty()) {
-      waypoints.push_back(trimmed);
-    }
-  }
-  return waypoints;
+  return split_waypoint_entries(raw);
 }
 
 }  // namespace robot_actions

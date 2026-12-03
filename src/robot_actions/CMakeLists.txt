@@ -56,6 +56,7 @@ add_library(${PROJECT_NAME} SHARED
   src/parse_waypoints.cpp
   src/parse_gps_waypoints.cpp
   src/map_waypoint_utils.cpp
+  src/waypoint_string_utils.cpp
   src/publish_waypoint_markers.cpp
   src/plugin_registration.cpp
 )
