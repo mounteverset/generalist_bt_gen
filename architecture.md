@@ -24,12 +24,16 @@ The implemented flow is:
    tree.
 6. `mission_coordinator` asks `llm_interface` to turn that context into a
    blackboard payload.
-7. If operator approval is required, the pending plan is published and the
+7. `mission_coordinator` asks `plan_reviewer` to review the payload. A rejected
+   plan is regenerated automatically (up to `plan_review_max_refinements`), and a
+   plan with a deterministic safety finding is never executed (see
+   [Plan Review](#plan-review)).
+8. If operator approval is required, the pending plan is published and the
    coordinator waits for approval, rejection, or abort.
-8. After approval, `mission_coordinator` sends an `ExecuteTree` goal to
+9. After approval, `mission_coordinator` sends an `ExecuteTree` goal to
    `bt_executor`.
-9. `bt_executor` creates and ticks the selected BehaviorTree.CPP tree, loads the
-   JSON payload into the blackboard, and returns the final BT node status.
+10. `bt_executor` creates and ticks the selected BehaviorTree.CPP tree, loads the
+    JSON payload into the blackboard, and returns the final BT node status.
 
 If the reasoner returns a clarification question or refusal, the mission ends
 before BT selection, context gathering, payload generation, or execution.
@@ -47,6 +51,7 @@ the current mission coordinator runtime does not call it.
 | `mission_coordinator` | Owns the runtime orchestration. It exposes `/mission_coordinator/execute_tree`, tracks one active mission session, selects a tree, gathers context, builds a payload, waits for optional operator approval, supports payload refinement after rejection, dispatches to `bt_executor`, and maps the BT result into a mission result. | Action server: `/mission_coordinator/execute_tree`. Clients: `/llm_interface/select_behavior_tree`, `/context_gatherer/gather`, `/llm_interface/create_payload`, `/bt_executor/execute_tree`. Services: `/mission_coordinator/status`, `/mission_coordinator/control`, `/mission_coordinator/operator_decision` plus per-process operator-decision alias. |
 | `mission_reasoner` | Validates mission commands before BT selection. It optionally asks `llm_interface` to extract structured requirements, then compares those requirements plus deterministic command rules against the configured system description and BT metadata. It returns accept, clarification, or refusal and can narrow the BT candidate list. | Service: `/mission_reasoner/validate_mission`. Client: `/llm_interface/extract_mission_requirements`. Config: `config/system_description.yaml`, `config/tree_metadata.yaml`. |
 | `llm_interface` | Provides LangChain-backed requirement extraction, selection, and payload services. Requirement extraction maps free-form commands into structured capability requirements. Selection chooses from the configured tree catalog. Payload generation maps context plus a subtree contract into blackboard JSON, with optional multimodal image attachments and optional schema normalization. If configured LLM calls fail, selection and payload generation have heuristic fallbacks. | Services: `/llm_interface/extract_mission_requirements`, `/llm_interface/select_behavior_tree`, `/llm_interface/create_payload`, `/llm_interface/plan_subtree`. Providers implemented in code: Gemini, OpenAI, OpenRouter. |
+| `plan_reviewer` | Reviews a generated payload before the operator sees it. It renders the route onto the selected satellite or SLAM map, runs deterministic safety checks (OSM stairways, allowed polygon, water geofence, blocked/exclusion regions, off-map and outside-area waypoints), and optionally asks an LLM for a multimodal review. Returns pass, warn, or reject with findings and a recommended action. | Service: `/plan_reviewer/review_plan` (`ReviewPlan.srv`). Config: `config/plan_reviewer_params.yaml`, `plan_reviewer` section of `llm_interface_params.yaml`. |
 | `context_gatherer` | Serves a `GatherContext` action. It subscribes to robot state and sensor topics, captures requested context keys, saves image/map/OSM artifacts under `/tmp/context_gatherer` by default, and returns structured JSON plus attachment URIs. It also calls helper services for annotated SLAM maps, satellite-map annotation/fetching, and FindAnything object-location lookup, and queries Overpass directly for route-relevant OpenStreetMap geometry. | Action server: `/context_gatherer/gather`. Inputs include `/target/odometry/fused`, optional pose covariance, GPS, RGB/depth camera topics, battery state, map topic, and `/language_processor/find_object_locations`; external inputs include MapTiler and Overpass. |
 | `bt_executor` | Subclasses `BT::TreeExecutionServer`. It loads BT XML and robot action plugins, exposes `/bt_executor/execute_tree`, creates a fresh `BT::Tree` for each action goal, seeds the blackboard from the goal payload, publishes textual status and active tree root name, and returns the final BT result. | Action server: `/bt_executor/execute_tree`. Publishes `/mission_coordinator/status_text` and `/mission_coordinator/active_subtree`. Loads XML from `bt_executor/trees` and plugins from `robot_actions/lib`. |
 | `robot_actions` | BehaviorTree.CPP/BehaviorTree.ROS2 plugins used by the XML trees. Current registered nodes include map-frame `MoveTo`/`ParseWaypoints`, geographic `MoveToGPS`/`ParseGpsWaypoints`, `TakePicture`/`TakePhoto`, `GetCurrentPose`, `DistanceTraveled`, `LogTemperature`, and `RestartNode`. FindAnything is planning context and is not registered as a BT action. | Nav2 `NavigateToPose` and `FollowGPSWaypoints`, RGB image and odometry topics, trigger-style ROS services, blackboard ports. |
@@ -62,7 +67,10 @@ using static capability metadata.
 
 `config/tree_metadata.yaml` and
 `src/mission_coordinator/config/mission_coordinator_params.yaml` contain the
-six mission-selectable tree IDs. Each selectable ID has a matching XML file in
+seven mission-selectable tree IDs. `blueboat_temperature_logging.xml` requires
+`locomotion.water_surface`, so `mission_reasoner` filters it out when the Husky
+system description is active (and the Husky trees out for the BlueBoat
+description). Each selectable ID has a matching XML file in
 `src/bt_executor/trees`. `360_rgb_sweep.xml` is also bundled there, but is an
 internal context-capture routine and is intentionally absent from the selectable
 mission catalogue.
@@ -80,6 +88,7 @@ The coordinator reads metadata to decide:
 | `temperature_logging.xml` | Selectable | `waypoints`: map-frame `x,y,yaw` | `MoveTo`, `LogTemperature` |
 | `gps_waypoint_navigation.xml` | Selectable | `gps_waypoints`: `lat,lon`, `lat,lon,yaw`, or `lat,lon,altitude,yaw` | `MoveToGPS` |
 | `gps_temperature_logging.xml` | Selectable | `gps_waypoints`, plus optional `logfile_path` | `MoveToGPS`, `LogTemperature` |
+| `blueboat_temperature_logging.xml` | Selectable (BlueBoat only) | WGS84 `gps_waypoints`, plus probe depth and `logfile_path` | `SetMavrosMode`/`SetMavrosArm`, `ParseGpsWaypoints`, `MoveToGlobalSetpoint`, `SetDepth`, `LogTemperature` |
 | `navigate_and_photograph.xml` | Selectable | `gps_waypoints`: geographic latitude/longitude | `MoveToGPS`, `DistanceTraveled`, `TakePhoto` |
 | `find_and_drive_to_nearest_object.xml` | Selectable | FindAnything map-frame `waypoints` and optional OSM `gps_waypoints` | `MoveToGPS`, `ParseWaypoints`, `MoveTo` |
 | `explore_area.xml` | Selectable | geographic `gps_waypoints`, plus optional `area_polygon_geo` and `frontiers_geo` | `ParseGpsWaypoints`, `MoveToGPS` |
@@ -109,6 +118,7 @@ sequenceDiagram
     participant MC as mission_coordinator
     participant R as mission_reasoner
     participant LLM as llm_interface
+    participant Rev as plan_reviewer
     participant Ctx as context_gatherer
     participant Exec as bt_executor
     participant BT as robot_actions / BT plugins
@@ -140,15 +150,23 @@ sequenceDiagram
         Ctx-->>MC: context_json + attachment_uris
         MC->>LLM: CreatePayload(subtree_id, command, contract, context_json, attachments)
         LLM-->>MC: payload_json + reasoning + tool_trace_json
+        MC->>Rev: ReviewPlan(payload, context, contract)
+        Rev-->>MC: pass / warn / reject + findings + recommended_action
+        opt review rejected (up to plan_review_max_refinements)
+          MC->>LLM: CreatePayload with review findings as feedback
+          LLM-->>MC: revised payload_json
+          MC->>Rev: ReviewPlan(revised payload)
+        end
+        MC->>MC: End mission as failed if a deterministic guard or "block" remains
 
         opt operator approval required
           MC-->>UI: Publish pending plan JSON
           UI->>MC: OperatorDecision or MissionControl approve/reject/abort
           alt rejected with feedback
-            MC->>Ctx: GatherContext with refinement hint/history
-            Ctx-->>MC: refined context_json + attachment_uris
-            MC->>LLM: CreatePayload with rejected plan and feedback context
+            MC->>LLM: CreatePayload with the existing context, rejected plan, and feedback
             LLM-->>MC: revised payload_json
+            MC->>Rev: ReviewPlan(revised payload)
+            Rev-->>MC: review result (blocked plans end the mission)
             MC-->>UI: Publish revised pending plan
           end
         end
@@ -181,8 +199,9 @@ Important runtime details:
   never executed or offered for approval. The check runs after the automatic
   review refinements and again after every operator refinement; a blocked plan
   ends the mission as failed with the finding descriptions as the message.
-- A rejected plan with feedback does not change the BT XML. It causes another
-  context gather and payload-generation pass for the same selected tree.
+- A rejected plan with feedback does not change the BT XML and does not gather
+  context again: it reuses the context gathered for the mission and runs another
+  payload-generation and plan-review pass for the same selected tree.
 - Abort during BT execution calls `cancel_goal_async()` on the active
   `ExecuteTree` goal. Abort during mission validation, tree selection, context
   gathering, payload generation, or plan review cancels the pending request and
@@ -198,6 +217,29 @@ Important runtime details:
 - The active-subtree topic is used inconsistently by design today: the mission
   coordinator publishes high-level phases or selected tree IDs, while
   `bt_executor` publishes the root node name of the running BT.
+
+## Plan Review
+
+When `enable_plan_review` is true (default), `mission_coordinator` calls
+`/plan_reviewer/review_plan` after every generated or refined payload, with a
+`plan_review_timeout_sec` timeout. `plan_reviewer` renders the route onto the map
+preview chosen for the plan and combines two kinds of findings:
+
+- Deterministic findings, each with a `guard` key: OSM stairways near a GPS leg
+  (`osm_steps`, including the leg from the robot's `GPS_FIX`), waypoints outside
+  the allowed polygon or water geofence, inside blocked or exclusion regions, off
+  the rendered map, or outside the requested exploration polygon. A geofence that
+  cannot be evaluated because coordinates cannot be converted is reported as
+  `geofence_unverifiable`.
+- An optional multimodal LLM review. It can add findings but cannot override the
+  deterministic ones; any deterministic finding makes the review `reject`.
+
+A `reject` triggers up to `plan_review_max_refinements` automatic payload
+regenerations that use the review summary and findings as feedback. If a
+deterministic guard finding or a `block` recommendation remains after that, or
+after any later operator refinement, the mission ends as failed and the plan is
+never offered for approval. `warn`, `error`, or an LLM-only `reject` sends the
+plan to the operator even when `auto_execute` is set.
 
 ## LLM Behavior
 
