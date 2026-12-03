@@ -40,7 +40,26 @@ Hello robot
 ros2 run user_interface web_ui_node \
   --ros-args --params-file $(ros2 pkg prefix user_interface)/share/user_interface/config/chat_params.yaml
 ```
-Then open `http://<host>:8080` (port/host configurable). The page auto-refreshes status/diagnostics/active subtree every 1.5 s. Sending a chat command issues a POST to `/command`; in demo mode it echoes back, otherwise it should forward to the mission coordinator.
+Then open `http://127.0.0.1:8080`. By default the web UI only listens on the
+loopback interface, because anyone who can reach it can start, approve, and abort
+robot missions (including `auto_execute` missions that skip approval). For remote
+access, bind to all interfaces and require an access token:
+
+```bash
+export GENERALIST_WEB_TOKEN="$(openssl rand -hex 16)"
+ros2 run user_interface web_ui_node --ros-args \
+  --params-file $(ros2 pkg prefix user_interface)/share/user_interface/config/chat_params.yaml \
+  -p web_host:=0.0.0.0
+```
+
+With a token configured, the page asks for it once and stores it in an HttpOnly
+cookie; API clients can send `Authorization: Bearer <token>` instead. Requests to
+`/state`, `/artifacts`, `/command`, `/approve`, `/cancel`, and `/abort` without it
+get `401`. A non-loopback `web_host` without a token logs a warning at startup.
+The environment variable is preferred over the `web_auth_token` parameter because
+ROS parameters can be read by any client on the ROS graph.
+
+The page auto-refreshes status/diagnostics/active subtree every 1.5 s. Sending a chat command issues a POST to `/command`; in demo mode it echoes back, otherwise it should forward to the mission coordinator.
 
 ## Parameters (shared defaults in `config/chat_params.yaml`)
 | Parameter | Description | Default |
@@ -58,8 +77,9 @@ Then open `http://<host>:8080` (port/host configurable). The page auto-refreshes
 | `refresh_period` | ROS spin + UI poll period (seconds). | `0.1` |
 | `timestamp_timezone` | Zoneinfo name for logging. | `UTC` |
 | `demo_mode` | When `true`, ROS clients are stubbed with log messages. | `true` |
-| `web_host` | (Web UI) host binding for FastAPI/Uvicorn. | `0.0.0.0` |
+| `web_host` | (Web UI) host binding for FastAPI/Uvicorn. | `127.0.0.1` |
 | `web_port` | (Web UI) port binding. | `8080` |
+| `web_auth_token` | (Web UI) shared access token; the `GENERALIST_WEB_TOKEN` environment variable takes precedence. Empty disables authentication. | `""` |
 
 Override any parameter through `--ros-args -p param_name:=value` or custom YAML.
 

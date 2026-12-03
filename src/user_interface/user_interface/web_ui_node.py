@@ -1,13 +1,16 @@
 import asyncio
 from collections import deque
 from datetime import datetime, timezone
+import hmac
+import ipaddress
 import json
+import os
 from pathlib import Path
 from typing import Deque, Dict, Optional
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from gen_bt_interfaces.srv import MissionControl
 from pydantic import BaseModel
@@ -28,6 +31,18 @@ except ImportError:  # pragma: no cover
 
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / 'templates'
+AUTH_COOKIE = 'generalist_web_token'
+AUTH_TOKEN_ENV = 'GENERALIST_WEB_TOKEN'
+LOGIN_PAGE = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Login</title></head>
+<body style="font-family: sans-serif; margin: 3rem;">
+  <h3>Generalist BT web UI</h3>
+  <form method="post" action="/login">
+    <label>Access token <input type="password" name="token" autofocus></label>
+    <button type="submit">Log in</button>
+  </form>
+</body></html>
+"""
 
 
 class CommandPayload(BaseModel):
@@ -58,8 +73,9 @@ class WebInterfaceNode(Node):
         self.declare_parameter('refresh_period', 0.1)
         self.declare_parameter('timestamp_timezone', 'UTC')
         self.declare_parameter('demo_mode', False)
-        self.declare_parameter('web_host', '0.0.0.0')
+        self.declare_parameter('web_host', '127.0.0.1')
         self.declare_parameter('web_port', 8080)
+        self.declare_parameter('web_auth_token', '')
         self.declare_parameter('artifact_roots', ['/tmp/context_gatherer'])
         self.declare_parameter(
             'operator_decision_service', '/mission_coordinator/operator_decision'
@@ -77,8 +93,19 @@ class WebInterfaceNode(Node):
         ).expanduser()
         self.demo_mode = bool(self.get_parameter('demo_mode').value)
         self.refresh_period = float(self.get_parameter('refresh_period').value)
-        self.web_host = self.get_parameter('web_host').value or '0.0.0.0'
+        self.web_host = self.get_parameter('web_host').value or '127.0.0.1'
         self.web_port = int(self.get_parameter('web_port').value)
+        # Prefer the environment variable: ROS parameters are readable by any graph client.
+        self.web_auth_token = (
+            os.environ.get(AUTH_TOKEN_ENV, '')
+            or str(self.get_parameter('web_auth_token').value or '')
+        ).strip()
+        if not self.web_auth_token and not self._is_loopback_host(self.web_host):
+            self.get_logger().warning(
+                f'Web UI listens on {self.web_host} without authentication: anyone who can '
+                'reach it can start, approve, and abort robot missions. Set '
+                f'{AUTH_TOKEN_ENV} (or web_auth_token) or bind web_host to 127.0.0.1.'
+            )
         self.operator_decision_service = self.get_parameter('operator_decision_service').value
         self.artifact_roots = self._resolve_artifact_roots(
             self.get_parameter('artifact_roots').value
@@ -498,12 +525,58 @@ class WebInterfaceNode(Node):
                 return stripped
         return str(raw_payload)
 
+    @staticmethod
+    def _is_loopback_host(host: str) -> bool:
+        if host == 'localhost':
+            return True
+        try:
+            return ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            return False
+
+    def _is_authorized(self, request: Request) -> bool:
+        token = getattr(self, 'web_auth_token', '')
+        if not token:
+            return True
+        header = request.headers.get('authorization', '')
+        if header.lower().startswith('bearer '):
+            supplied = header[7:].strip()
+        else:
+            supplied = request.cookies.get(AUTH_COOKIE, '')
+        return hmac.compare_digest(supplied.encode(), token.encode())
+
     def build_app(self) -> FastAPI:
         app = FastAPI(title=self.ui_title)
         templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
+        async def require_auth(request: Request) -> None:
+            if not self._is_authorized(request):
+                raise HTTPException(status_code=401, detail='Authentication required')
+
+        protected = [Depends(require_auth)]
+
+        @app.post('/login')
+        async def login(request: Request):
+            body = (await request.body()).decode('utf-8', errors='replace')
+            if request.headers.get('content-type', '').startswith('application/json'):
+                try:
+                    supplied = str(json.loads(body or '{}').get('token') or '')
+                except (ValueError, AttributeError):
+                    supplied = ''
+            else:
+                supplied = (parse_qs(body).get('token') or [''])[0]
+            token = getattr(self, 'web_auth_token', '')
+            if token and not hmac.compare_digest(supplied.encode(), token.encode()):
+                raise HTTPException(status_code=401, detail='Invalid token')
+            response = RedirectResponse('/', status_code=303)
+            if token:
+                response.set_cookie(AUTH_COOKIE, token, httponly=True, samesite='strict')
+            return response
+
         @app.get('/', response_class=HTMLResponse)
         async def index(request: Request):
+            if not self._is_authorized(request):
+                return HTMLResponse(LOGIN_PAGE, status_code=401)
             context = {
                 'request': request,
                 'ui_title': self.ui_title,
@@ -516,7 +589,7 @@ class WebInterfaceNode(Node):
                 context=context,
             )
 
-        @app.get('/state')
+        @app.get('/state', dependencies=protected)
         async def state():
             return JSONResponse(
                 {
@@ -530,14 +603,14 @@ class WebInterfaceNode(Node):
                 }
             )
 
-        @app.get('/artifacts')
+        @app.get('/artifacts', dependencies=protected)
         async def artifacts(uri: str):
             artifact_path = self._resolve_artifact_path(uri)
             if artifact_path is None:
                 raise HTTPException(status_code=404, detail='Artifact unavailable')
             return FileResponse(artifact_path)
 
-        @app.post('/command')
+        @app.post('/command', dependencies=protected)
         async def command(payload: CommandPayload):
             text = payload.text
             if not text.strip():
@@ -549,7 +622,7 @@ class WebInterfaceNode(Node):
                 )
             return outcome
 
-        @app.post('/approve')
+        @app.post('/approve', dependencies=protected)
         async def approve(payload: DecisionPayload):
             session_id = (payload.session_id or '').strip()
             if not session_id and self._has_valid_pending_plan():
@@ -567,7 +640,7 @@ class WebInterfaceNode(Node):
             self.pending_plan = None
             return {'ok': True, 'message': message}
 
-        @app.post('/cancel')
+        @app.post('/cancel', dependencies=protected)
         async def cancel(payload: DecisionPayload):
             session_id = (payload.session_id or '').strip()
             if not session_id and self._has_valid_pending_plan():
@@ -585,7 +658,7 @@ class WebInterfaceNode(Node):
             self._clear_plan_preview(session_id)
             return {'ok': True, 'message': message}
 
-        @app.post('/abort')
+        @app.post('/abort', dependencies=protected)
         async def abort(payload: DecisionPayload):
             session_id = (payload.session_id or '').strip() or self._active_mission_session_id
             ok, message = await self.gateway.send_control(

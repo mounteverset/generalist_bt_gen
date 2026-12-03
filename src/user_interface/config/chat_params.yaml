@@ -17,6 +17,9 @@
       timestamp_timezone: "UTC"
       demo_mode: false
       web_port: 8080
-      web_host: "0.0.0.0"
+      # Loopback only by default. For remote access set 0.0.0.0 and an access token
+      # via the GENERALIST_WEB_TOKEN environment variable (or web_auth_token).
+      web_host: "127.0.0.1"
+      web_auth_token: ""
       artifact_roots:
         - "/tmp/context_gatherer"

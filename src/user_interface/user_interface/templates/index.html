@@ -586,6 +586,10 @@
 
       async function fetchState() {
         const res = await fetch("/state");
+        if (res.status === 401) {
+          window.location.reload();  // The server shows the login page.
+          return;
+        }
         if (!res.ok) return;
         const data = await res.json();
         subtreeEl.textContent = data.active_subtree || "unknown";
