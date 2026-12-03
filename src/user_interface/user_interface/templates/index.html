@@ -729,7 +729,7 @@
           : "Plan approved. Preview remains visible during execution.";
         renderPayloadMeta(plan);
         renderPlanReview(plan.plan_review || null);
-        renderWaypointList(plan.waypoints || []);
+        renderWaypointList([...(plan.waypoints || []), ...(plan.map_waypoints || [])]);
         renderMapPreview(
           plan.map_preview || null,
           plan.waypoints || [],
@@ -754,9 +754,11 @@
       function renderPayloadMeta(plan) {
         const chips = [];
         const waypoints = Array.isArray(plan.waypoints) ? plan.waypoints.length : 0;
+        const mapTargets = Array.isArray(plan.map_waypoints) ? plan.map_waypoints.length : 0;
         const areaVertices = Array.isArray(plan.area_polygon) ? plan.area_polygon.length : 0;
         const frontiers = Array.isArray(plan.frontiers) ? plan.frontiers.length : 0;
         chips.push(makeChip(`${waypoints} waypoint${waypoints === 1 ? "" : "s"}`));
+        if (mapTargets) chips.push(makeChip(`${mapTargets} map-frame target${mapTargets === 1 ? "" : "s"}`));
         if (areaVertices) chips.push(makeChip(`${areaVertices} area vertices`));
         if (frontiers) chips.push(makeChip(`${frontiers} frontiers`));
         if (plan.tree_id) chips.push(makeChip(plan.tree_id));
@@ -842,14 +844,15 @@
           const yawRad = Number(waypoint.yaw_rad || 0);
           const yawDeg = Number.isFinite(yawRad) ? (yawRad * 180) / Math.PI : 0;
           const raw = waypoint.raw ? `<div class="waypoint-raw">${escapeHtml(String(waypoint.raw))}</div>` : "";
+          const routeNote = waypoint.route === "map" ? " (map-frame target)" : "";
           const hasGeoCoords = Number.isFinite(Number(waypoint.lat)) && Number.isFinite(Number(waypoint.lon));
           const coordsText = hasGeoCoords
             ? `lat=${formatNumber(waypoint.lat, 6)}, lon=${formatNumber(waypoint.lon, 6)}, yaw=${formatNumber(yawDeg)}deg`
             : `x=${formatNumber(waypoint.x)}, y=${formatNumber(waypoint.y)}, yaw=${formatNumber(yawDeg)}deg`;
           li.innerHTML = `
-            <span class="waypoint-index">${idx + 1}</span>
+            <span class="waypoint-index">${escapeHtml(String(waypoint.index || idx + 1))}</span>
             <div>
-              <div class="waypoint-coords">${coordsText}</div>
+              <div class="waypoint-coords">${coordsText}${routeNote}</div>
               ${raw}
             </div>
           `;

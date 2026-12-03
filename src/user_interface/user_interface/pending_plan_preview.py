@@ -30,6 +30,19 @@ def extract_waypoints(payload_value: Any) -> List[Dict[str, Any]]:
     return _extract_waypoint_list(payload.get('waypoints'))
 
 
+def extract_map_waypoints(payload_value: Any) -> List[Dict[str, Any]]:
+    """
+    Return the map-frame `waypoints` of a plan whose primary route is `gps_waypoints`.
+
+    Trees such as find_and_drive_to_nearest_object.xml follow the GPS leg first and
+    then drive to these map-frame targets; extract_waypoints() only returns the GPS leg.
+    """
+    payload = load_json_value(payload_value)
+    if not isinstance(payload, dict) or payload.get('gps_waypoints') in (None, ''):
+        return []
+    return _extract_waypoint_list(payload.get('waypoints'))
+
+
 def extract_area_polygon(payload_value: Any) -> List[Dict[str, Any]]:
     payload = load_json_value(payload_value)
     if not isinstance(payload, dict):
@@ -168,6 +181,14 @@ def normalize_pending_plan(
         map_preview,
     )
     normalized['waypoint_count'] = len(normalized['waypoints'])
+    # Numbered after the GPS leg, in execution order.
+    normalized['map_waypoints'] = [
+        dict(waypoint, index=normalized['waypoint_count'] + offset, route='map')
+        for offset, waypoint in enumerate(
+            extract_map_waypoints(payload_for_preview), start=1
+        )
+    ]
+    normalized['map_waypoint_count'] = len(normalized['map_waypoints'])
     normalized['area_polygon'] = _normalize_waypoints_for_preview(
         _select_overlay_points(raw_area_polygon, raw_area_polygon_geo, map_preview),
         map_preview,
