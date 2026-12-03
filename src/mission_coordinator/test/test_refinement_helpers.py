@@ -348,7 +348,7 @@ def test_compose_payload_user_command_appends_operator_feedback():
     assert '"iteration": 1' in command
 
 
-def test_build_context_gather_hint_preserves_existing_context_and_refinement():
+def test_build_context_gather_hint_preserves_existing_context():
     node = MissionCoordinatorNode.__new__(MissionCoordinatorNode)
     goal = SimpleNamespace(
         session_id='session-42',
@@ -356,45 +356,14 @@ def test_build_context_gather_hint_preserves_existing_context_and_refinement():
         context_json=json.dumps({'auto_execute': False, 'site': 'north-yard'}),
     )
 
-    hint = json.loads(
-        node._build_context_gather_hint(
-            'temperature_logging.xml',
-            goal,
-            operator_feedback='focus on the marked loading bay',
-            prior_payload_json='{"waypoints": "1.0,2.0,0.0"}',
-            prior_reasoning='The prior payload did not cover the full area.',
-            refinement_history=[
-                {
-                    'iteration': 1,
-                    'operator_feedback': 'missed the loading bay',
-                    'prior_payload_json': '{"waypoints": "1.0,2.0,0.0"}',
-                }
-            ],
-        )
-    )
+    hint = json.loads(node._build_context_gather_hint('temperature_logging.xml', goal))
 
     assert hint['auto_execute'] is False
     assert hint['site'] == 'north-yard'
     assert hint['MISSION_REQUEST']['session_id'] == 'session-42'
     assert hint['MISSION_REQUEST']['subtree_id'] == 'temperature_logging.xml'
-    assert hint['MISSION_REFINEMENT']['requested'] is True
-    assert (
-        hint['MISSION_REFINEMENT']['operator_feedback']
-        == 'focus on the marked loading bay'
-    )
-    assert (
-        hint['MISSION_REFINEMENT']['prior_payload_json']
-        == '{"waypoints": "1.0,2.0,0.0"}'
-    )
-    assert (
-        hint['MISSION_REFINEMENT']['prior_reasoning']
-        == 'The prior payload did not cover the full area.'
-    )
-    assert len(hint['MISSION_REFINEMENT']['history']) == 1
-    assert hint['MISSION_REFINEMENT']['history'][0]['iteration'] == 1
-    assert 'OPERATOR_REFINEMENT_FEEDBACK:' in hint['MISSION_REFINEMENT']['prompt']
-    assert 'PRIOR_REJECTED_PLAN_REASONING:' in hint['MISSION_REFINEMENT']['prompt']
-    assert 'PRIOR_REJECTED_PAYLOAD_JSON:' in hint['MISSION_REFINEMENT']['prompt']
+    # Refinement reuses the gathered context, so the hint carries no refinement block.
+    assert 'MISSION_REFINEMENT' not in hint
 
 
 def test_append_refinement_history_entry_accumulates_session_history():
@@ -592,7 +561,7 @@ def test_stairway_retry_payload_is_forwarded_to_plan_review():
     node = MissionCoordinatorNode.__new__(MissionCoordinatorNode)
     node.params = SimpleNamespace(create_payload_service='/create_payload')
     node._create_payload_client = object()
-    node._wait_for_service = lambda *_args: True
+    node._wait_for = lambda *_args, **_kwargs: True
     node._subtree_contract_for_tree = lambda _tree: '{}'
     node._compose_payload_user_command = lambda *_args, **_kwargs: 'drive around lake'
     node._publish_status = lambda _message: None
@@ -831,7 +800,7 @@ def _mission_harness(future):
     node._validate_mission = validate_mission
     node._select_behavior_tree = select_behavior_tree
     node._gather_context = gather_context
-    node._wait_for_service = lambda *_args: True
+    node._wait_for = lambda *_args, **_kwargs: True
     node._subtree_contract_for_tree = lambda _tree: '{}'
     node._create_payload_client = client
 
@@ -903,7 +872,8 @@ def test_abort_during_bt_goal_send_cancels_goal_once_handle_is_stored():
     node._abort_requested_session = ''
     node._active_bt_goal_handle = None
     node._log_debug = lambda _message: None
-    node._wait_for_bt_executor = lambda: True
+    node.params = SimpleNamespace(bt_executor_action='/bt_executor/execute_tree')
+    node._wait_for = lambda *_args, **_kwargs: True
     node._bt_feedback = lambda _msg: None
     cancel_calls = []
 

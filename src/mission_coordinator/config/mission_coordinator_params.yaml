@@ -5,19 +5,16 @@
       mission_action_name: "/mission_coordinator/execute_tree"
       status_service: "/mission_coordinator/status"
       control_service: "/mission_coordinator/control"
-      llm_plan_service: "/llm_interface/plan_subtree"
       llm_select_service: "/llm_interface/select_behavior_tree"
       bt_executor_action: "/bt_executor/execute_tree"
       context_gather_action: "/context_gatherer/gather"
       create_payload_service: "/llm_interface/create_payload"
       plan_review_service: "/plan_reviewer/review_plan"
       mission_reasoner_service: "/mission_reasoner/validate_mission"
-      context_snapshot_service: "/context_gatherer/snapshot"
       status_topic: "/mission_coordinator/status_text"
       active_subtree_topic: "/mission_coordinator/active_subtree"
 
       # Behavior flags
-      enable_context_snapshot: true
       enable_plan_review: true
       enable_mission_reasoner: true
       require_operator_accept: true
@@ -30,12 +27,6 @@
       gather_timeout_sec: 120.0
       payload_timeout_sec: 300.0  # CreatePayload may call the LLM several times (120 s each).
       plan_review_timeout_sec: 45.0
-      bt_timeout_sec: 120.0
-      spin_period_sec: 0.1
-
-      # Logging
-      transcript_directory: "~/.generalist_bt/mission_logs"
-      system_description_file: "/home/luke/generalist_bt_gen/config/system_description.yaml"
 
       # Reviewer parameters
       plan_review_max_refinements: 1

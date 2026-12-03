@@ -74,19 +74,16 @@ class CoordinatorParams:
     mission_action_name: str
     status_service: str
     control_service: str
-    llm_plan_service: str
     llm_select_service: str
     bt_executor_action: str
     context_gather_action: str
     create_payload_service: str
     plan_review_service: str
     mission_reasoner_service: str
-    context_snapshot_service: str
     status_topic: str
     active_subtree_topic: str
     pending_plan_topic: str
     operator_decision_service: str
-    enable_context_snapshot: bool
     enable_plan_review: bool
     enable_mission_reasoner: bool
     require_operator_accept: bool
@@ -96,12 +93,8 @@ class CoordinatorParams:
     gather_timeout_sec: float
     payload_timeout_sec: float
     plan_review_timeout_sec: float
-    bt_timeout_sec: float
-    spin_period_sec: float
-    transcript_directory: Path
     known_trees: list
     tree_metadata_file: str
-    system_description_file: str
     plan_review_max_refinements: int
     mission_namespace: str = 'mission_coordinator'
 
@@ -154,11 +147,6 @@ class MissionCoordinatorNode(Node):
             goal_callback=self._goal_callback,
             cancel_callback=self._cancel_callback,
             callback_group=self._action_callback_group,
-        )
-
-        # Timer placeholder to keep node alive until action server wiring lands.
-        self._spin_timer = self.create_timer(
-            self.params.spin_period_sec, self._noop_spin_tick
         )
 
         self._tree_catalog = self._parse_tree_catalog(self.params.known_trees)
@@ -231,18 +219,12 @@ class MissionCoordinatorNode(Node):
         def declare(name: str, default):
             return self.declare_parameter(name, default).value
 
-        transcript_dir = Path(
-            declare('transcript_directory', '~/.generalist_bt/mission_logs')
-        ).expanduser()
-        transcript_dir.mkdir(parents=True, exist_ok=True)
-
         known_trees_default = list(DEFAULT_KNOWN_TREE_ENTRIES)
 
         return CoordinatorParams(
             mission_action_name=declare('mission_action_name', '/mission_coordinator/execute_tree'),
             status_service=declare('status_service', '/mission_coordinator/status'),
             control_service=declare('control_service', '/mission_coordinator/control'),
-            llm_plan_service=declare('llm_plan_service', '/llm_interface/plan_subtree'),
             llm_select_service=declare('llm_select_service', '/llm_interface/select_behavior_tree'),
             bt_executor_action=declare('bt_executor_action', '/bt_executor/execute_tree'),
             context_gather_action=declare('context_gather_action', '/context_gatherer/gather'),
@@ -255,9 +237,6 @@ class MissionCoordinatorNode(Node):
             mission_reasoner_service=declare(
                 'mission_reasoner_service', '/mission_reasoner/validate_mission'
             ),
-            context_snapshot_service=declare(
-                'context_snapshot_service', '/context_gatherer/snapshot'
-            ),
             status_topic=declare('status_topic', '/mission_coordinator/status_text'),
             active_subtree_topic=declare(
                 'active_subtree_topic', '/mission_coordinator/active_subtree'
@@ -268,7 +247,6 @@ class MissionCoordinatorNode(Node):
             operator_decision_service=declare(
                 'operator_decision_service', '/mission_coordinator/operator_decision'
             ),
-            enable_context_snapshot=bool(declare('enable_context_snapshot', True)),
             enable_plan_review=bool(declare('enable_plan_review', True)),
             enable_mission_reasoner=bool(declare('enable_mission_reasoner', True)),
             require_operator_accept=bool(declare('require_operator_accept', True)),
@@ -278,14 +256,10 @@ class MissionCoordinatorNode(Node):
             gather_timeout_sec=float(declare('gather_timeout_sec', 15.0)),
             payload_timeout_sec=float(declare('payload_timeout_sec', 300.0)),
             plan_review_timeout_sec=float(declare('plan_review_timeout_sec', 45.0)),
-            bt_timeout_sec=float(declare('bt_timeout_sec', 120.0)),
-            spin_period_sec=float(declare('spin_period_sec', 0.1)),
-            transcript_directory=transcript_dir,
             known_trees=declare('known_trees', known_trees_default) or known_trees_default,
             tree_metadata_file=declare(
                 'tree_metadata_file', default_tree_metadata_file()
             ),
-            system_description_file=declare('system_description_file', ''),
             plan_review_max_refinements=int(declare('plan_review_max_refinements', 1)),
         )
 
@@ -402,10 +376,6 @@ class MissionCoordinatorNode(Node):
         if context is None:
             return goal.context_json or ''
         return json.dumps(context, ensure_ascii=False)
-
-    def _noop_spin_tick(self) -> None:
-        """Placeholder timer callback to keep executor ticking."""
-        pass
 
     def _handle_status_query(
         self, request: GetMissionState.Request, response: GetMissionState.Response
@@ -920,7 +890,7 @@ class MissionCoordinatorNode(Node):
         if not self.params.enable_mission_reasoner:
             return [tree_id for tree_id, _ in self._tree_catalog]
         self._publish_status('Validating mission against robot capabilities.')
-        if not self._wait_for_service(
+        if not self._wait_for(
             self._mission_reasoner_client, self.params.mission_reasoner_service
         ):
             message = 'Mission reasoner unavailable; refusing mission before selection.'
@@ -1133,7 +1103,7 @@ class MissionCoordinatorNode(Node):
             f'with candidates={[tree_id for tree_id, _ in catalog]}'
         )
         self._log_debug('Waiting for SelectBehaviorTree service...')
-        if not self._wait_for_service(self._select_tree_client, self.params.llm_select_service):
+        if not self._wait_for(self._select_tree_client, self.params.llm_select_service):
             return None
         request = SelectBehaviorTree.Request()
         request.session_id = goal.session_id or 'unknown'
@@ -1243,15 +1213,7 @@ class MissionCoordinatorNode(Node):
             return json.dumps(contract, ensure_ascii=False)
         return '{}'
 
-    def _build_context_gather_hint(
-        self,
-        tree_id: str,
-        goal: MissionCommand.Goal,
-        operator_feedback: str = '',
-        prior_payload_json: str = '',
-        prior_reasoning: str = '',
-        refinement_history: Optional[List[Dict[str, Any]]] = None,
-    ) -> str:
+    def _build_context_gather_hint(self, tree_id: str, goal: MissionCommand.Goal) -> str:
         raw_context = (goal.context_json or '').strip()
         hint_payload: Dict[str, Any] = {}
         if raw_context:
@@ -1266,21 +1228,6 @@ class MissionCoordinatorNode(Node):
                     hint_payload['original_goal_context'] = parsed_context
 
         hint_payload['MISSION_REQUEST'] = self._mission_request_hint(tree_id, goal)
-        if operator_feedback:
-            hint_payload['MISSION_REFINEMENT'] = {
-                'requested': True,
-                'operator_feedback': operator_feedback,
-                'prior_reasoning': prior_reasoning,
-                'prior_payload_json': prior_payload_json,
-                'history': list(refinement_history or []),
-                'prompt': self._compose_payload_user_command(
-                    goal.command,
-                    operator_feedback,
-                    prior_payload_json=prior_payload_json,
-                    prior_reasoning=prior_reasoning,
-                    refinement_history=refinement_history,
-                ),
-            }
         return json.dumps(hint_payload, ensure_ascii=False)
 
     @staticmethod
@@ -1338,15 +1285,7 @@ class MissionCoordinatorNode(Node):
         )
         return '\n\n'.join(section for section in sections if section)
 
-    async def _gather_context(
-        self,
-        tree_id: str,
-        goal: MissionCommand.Goal,
-        operator_feedback: str = '',
-        prior_payload_json: str = '',
-        prior_reasoning: str = '',
-        refinement_history: Optional[List[Dict[str, Any]]] = None,
-    ):
+    async def _gather_context(self, tree_id: str, goal: MissionCommand.Goal):
         evaluation_context = self._evaluation_context(goal)
         if evaluation_context is not None:
             goal_context = self._goal_context(goal)
@@ -1372,8 +1311,8 @@ class MissionCoordinatorNode(Node):
             )
             return result
 
-        if not self._wait_for_action(
-            self._context_gather_client, self.params.context_gather_action
+        if not self._wait_for(
+            self._context_gather_client, self.params.context_gather_action, is_action=True
         ):
             return None
         gather_goal = GatherContext.Goal()
@@ -1381,14 +1320,7 @@ class MissionCoordinatorNode(Node):
         gather_goal.subtree_id = tree_id
         gather_goal.context_requirements = self._context_requirements_for_tree(tree_id)
         gather_goal.timeout_sec = float(self.params.gather_timeout_sec)
-        gather_goal.geo_hint = self._build_context_gather_hint(
-            tree_id,
-            goal,
-            operator_feedback,
-            prior_payload_json=prior_payload_json,
-            prior_reasoning=prior_reasoning,
-            refinement_history=refinement_history,
-        )
+        gather_goal.geo_hint = self._build_context_gather_hint(tree_id, goal)
         req_label = ','.join(gather_goal.context_requirements) or 'none'
         self.get_logger().info(
             f'Requesting context gather (session={gather_goal.session_id}, subtree={tree_id}, '
@@ -1447,7 +1379,7 @@ class MissionCoordinatorNode(Node):
         prior_reasoning: str = '',
         refinement_history: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[CreatePayload.Response]:
-        if not self._wait_for_service(
+        if not self._wait_for(
             self._create_payload_client, self.params.create_payload_service
         ):
             return None
@@ -1517,7 +1449,7 @@ class MissionCoordinatorNode(Node):
     ) -> Optional[Dict[str, Any]]:
         if not self.params.enable_plan_review:
             return None
-        if not self._wait_for_service(
+        if not self._wait_for(
             self._plan_review_client, self.params.plan_review_service
         ):
             return {
@@ -1825,7 +1757,9 @@ class MissionCoordinatorNode(Node):
         self, tree_id: str, goal: MissionCommand.Goal, payload_json: str
     ) -> Tuple[int, str, bool]:
         self._log_debug('Waiting for bt_executor action server...')
-        if not self._wait_for_bt_executor():
+        if not self._wait_for(
+            self._bt_executor_client, self.params.bt_executor_action, is_action=True
+        ):
             return NodeStatus.FAILURE, 'BT executor unavailable.', False
 
         session_id = self._normalize_session_id(goal.session_id)
@@ -1884,28 +1818,14 @@ class MissionCoordinatorNode(Node):
         response.message = message
         return response
 
-    def _wait_for_service(self, client, name: str) -> bool:
+    def _wait_for(self, client, name: str, is_action: bool = False) -> bool:
+        wait = client.wait_for_server if is_action else client.wait_for_service
         for _ in range(10):
-            if client.wait_for_service(timeout_sec=1.0):
+            if wait(timeout_sec=1.0):
                 return True
             time.sleep(0.1)
-        self.get_logger().warn(f'Service {name} unavailable.')
-        return False
-
-    def _wait_for_action(self, client, name: str) -> bool:
-        for _ in range(10):
-            if client.wait_for_server(timeout_sec=1.0):
-                return True
-            time.sleep(0.1)
-        self.get_logger().warn(f'Action server {name} unavailable.')
-        return False
-
-    def _wait_for_bt_executor(self) -> bool:
-        for _ in range(10):
-            if self._bt_executor_client.wait_for_server(timeout_sec=1.0):
-                return True
-            time.sleep(0.1)
-        self.get_logger().warn('BT executor action server unavailable.')
+        kind = 'Action server' if is_action else 'Service'
+        self.get_logger().warn(f'{kind} {name} unavailable.')
         return False
 
     async def _call_service_with_timeout(self, client, request, timeout_sec: float):
