@@ -673,12 +673,9 @@ class MissionCoordinatorNode(Node):
                 return self._finish_aborted(goal_handle, result)
 
             if self._route_is_blocked(payload_response, plan_review):
-                goal_handle.succeed()
-                self._set_lifecycle_state(self.STATE_FAILED)
-                result.accepted = False
-                result.outcome_message = 'GPS route remains unsafe after stairway replanning.'
-                self._publish_status(result.outcome_message)
-                return result
+                return self._finish_blocked(
+                    goal_handle, result, payload_response, plan_review
+                )
 
             while (
                 self._requires_operator_accept(goal)
@@ -743,6 +740,11 @@ class MissionCoordinatorNode(Node):
                 )
                 if self._abort_requested(session_id, goal_handle):
                     return self._finish_aborted(goal_handle, result)
+                # Hard guards apply to operator-refined plans too, never only once.
+                if self._route_is_blocked(payload_response, plan_review):
+                    return self._finish_blocked(
+                        goal_handle, result, payload_response, plan_review
+                    )
 
             self._set_lifecycle_state(self.STATE_EXECUTING)
             self._log_debug(f'Selected tree {selected_tree}, dispatching to BT executor.')
@@ -805,6 +807,16 @@ class MissionCoordinatorNode(Node):
         self._set_lifecycle_state(self.STATE_CANCELED)
         result.accepted = False
         result.outcome_message = 'Mission aborted by operator.'
+        self._publish_status(result.outcome_message)
+        return result
+
+    def _finish_blocked(
+        self, goal_handle, result, payload, plan_review
+    ) -> MissionCommand.Result:
+        goal_handle.succeed()
+        self._set_lifecycle_state(self.STATE_FAILED)
+        result.accepted = False
+        result.outcome_message = self._blocked_route_message(payload, plan_review)
         self._publish_status(result.outcome_message)
         return result
 
@@ -1591,14 +1603,43 @@ class MissionCoordinatorNode(Node):
         return str(plan_review.get('status') or '').lower()
 
     @staticmethod
+    def _guard_findings(plan_review: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Findings from deterministic validators; each carries a `guard` key."""
+        return [
+            finding
+            for finding in ((plan_review or {}).get('findings') or [])
+            if isinstance(finding, dict) and finding.get('guard')
+        ]
+
+    @classmethod
     def _route_is_blocked(
+        cls,
         payload: CreatePayload.Response,
         plan_review: Optional[Dict[str, Any]],
     ) -> bool:
-        return payload.status_code != payload.SUCCESS or any(
-            isinstance(finding, dict) and finding.get('guard') == 'osm_steps'
-            for finding in ((plan_review or {}).get('findings') or [])
+        return (
+            payload.status_code != payload.SUCCESS
+            or str((plan_review or {}).get('recommended_action') or '') == 'block'
+            or bool(cls._guard_findings(plan_review))
         )
+
+    @classmethod
+    def _blocked_route_message(
+        cls,
+        payload: CreatePayload.Response,
+        plan_review: Optional[Dict[str, Any]],
+    ) -> str:
+        reasons = [
+            str(finding.get('description') or finding.get('guard'))
+            for finding in cls._guard_findings(plan_review)
+        ]
+        if not reasons and payload.status_code != payload.SUCCESS:
+            reasons.append(str(payload.reasoning or 'Generated payload failed validation.'))
+        if not reasons:
+            reasons.append(
+                str((plan_review or {}).get('summary') or 'Plan reviewer blocked the plan.')
+            )
+        return 'Plan blocked by safety checks: ' + '; '.join(reasons)
 
     def _plan_review_requires_operator(
         self,

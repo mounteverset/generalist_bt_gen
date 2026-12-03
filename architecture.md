@@ -175,6 +175,12 @@ Important runtime details:
   reasoner service causes the coordinator to fail closed.
 - Operator approval is enabled by default. UI clients can bypass it per goal by
   setting `auto_execute=true` in the goal context JSON.
+- A plan whose review contains a deterministic safety finding (any finding with a
+  `guard` key, e.g. `osm_steps`, `allowed_polygon`, `water_geofence`,
+  `blocked_or_exclusion_region`) or a reviewer `recommended_action` of `block` is
+  never executed or offered for approval. The check runs after the automatic
+  review refinements and again after every operator refinement; a blocked plan
+  ends the mission as failed with the finding descriptions as the message.
 - A rejected plan with feedback does not change the BT XML. It causes another
   context gather and payload-generation pass for the same selected tree.
 - Abort during BT execution calls `cancel_goal_async()` on the active
