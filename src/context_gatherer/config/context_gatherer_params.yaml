@@ -25,6 +25,9 @@ context_gatherer:
     rgb360_sweep_image_timeout_ms: 1000
     rgb360_sweep_pose_timeout_ms: 1000
     rgb360_sweep_odom_timeout_ms: 1000
+    # RGB360SWEEP rotates the robot before the operator approved a plan; keep false
+    # unless that is acceptable. When false the sweep is skipped (success=false).
+    allow_motion_during_context_gather: false
     maptiler_api_key: ""
     maptiler_api_mode: "maps" # tiles or maps
     maptiler_style_id: "openstreetmap" # openstreetmap or satellite-v2

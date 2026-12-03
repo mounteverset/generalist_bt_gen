@@ -933,3 +933,30 @@ def test_required_gps_fix_is_validated_and_aborts_with_reason():
     assert 'Required GPS_FIX context unavailable on ' in source
     assert 'goal_handle->abort(result);' in source
     assert params['gps_fix_max_age_sec'] == 5.0
+
+
+def test_rgb360_sweep_needs_explicit_motion_consent_and_is_cancelled_on_timeout():
+    source = CONTEXT_GATHERER_NODE.read_text()
+    params = yaml.safe_load(
+        (
+            REPO_ROOT
+            / 'src'
+            / 'context_gatherer'
+            / 'config'
+            / 'context_gatherer_params.yaml'
+        ).read_text()
+    )['context_gatherer']['ros__parameters']
+    handler = source.split('void handle_rgb360_sweep(', 1)[1].split('bool execute_sweep_tree(', 1)[0]
+    execute_sweep = source.split('bool execute_sweep_tree(', 1)[1].split(
+        'std::string cancel_sweep_goal(', 1
+    )[0]
+
+    assert params['allow_motion_during_context_gather'] is False
+    assert 'declare_parameter<bool>(\n      "allow_motion_during_context_gather", false)' in source
+    # The consent check runs before any sweep goal can be sent.
+    assert handler.index('if (!allow_motion_during_context_gather_)') < handler.index(
+        'execute_sweep_tree('
+    )
+    timeout_branch = execute_sweep.split('Timed out waiting for RGB360SWEEP BT result', 1)[1]
+    assert 'cancel_sweep_goal(goal_handle)' in timeout_branch.split('return false;', 1)[0]
+    assert 'current_gather_goal_->is_canceling()' in execute_sweep

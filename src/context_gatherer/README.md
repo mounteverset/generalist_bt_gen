@@ -17,6 +17,16 @@ under `/tmp/context_gatherer` by default, and returns JSON plus attachment URIs.
 | `FIND_ANYTHING` | Object-location service result, with optional WGS84 coordinates from `/toLL` for map-frame detections |
 | `RGB360SWEEP` | Images produced by the internal `360_rgb_sweep.xml` routine |
 
+`RGB360SWEEP` sends the `360_rgb_sweep.xml` goal to `bt_executor`, which rotates
+the robot in place. Context is gathered before the operator has seen or approved a
+plan, so the sweep only runs when `allow_motion_during_context_gather` is `true`
+(default `false`). Otherwise it is skipped and `RGB360SWEEP` reports
+`{"success": false, "skipped": true, "message": "motion during context gathering
+disabled ..."}`, which the planner and the pending plan show. When the sweep runs and
+`rgb360_sweep_timeout_sec` expires, or the gather goal is canceled, the gatherer
+cancels the sweep goal on `bt_executor` so the robot stops; a sweep goal accepted
+after the send timeout is canceled as soon as it is accepted.
+
 With `rgb360_sweep_camera_topic: auto`, the sweep checks for publishers on
 `/a200_0000/sensors/camera_0/color/image` and `/okvis/rgb2/image_raw`. If both
 are present, `use_sim_time` selects the simulation camera when true and OKVIS
