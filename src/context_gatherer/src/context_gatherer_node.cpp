@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -54,6 +55,7 @@ public:
   using FindObjectLocations = language_feature_msgs::srv::FindObjectLocations;
   using ToLL = robot_localization::srv::ToLL;
   using ExecuteTree = btcpp_ros2_interfaces::action::ExecuteTree;
+  using ExecuteTreeGoalHandle = rclcpp_action::ClientGoalHandle<ExecuteTree>;
   using RequirementHandler = std::function<void(json&, std::vector<std::string>&)>;
 
   ContextGathererNode()
@@ -105,6 +107,8 @@ public:
       "rgb360_sweep_pose_timeout_ms", 1000);
     rgb360_sweep_odom_timeout_ms_ = this->declare_parameter<int>(
       "rgb360_sweep_odom_timeout_ms", 1000);
+    allow_motion_during_context_gather_ = this->declare_parameter<bool>(
+      "allow_motion_during_context_gather", false);
     maptiler_api_key_ = this->declare_parameter<std::string>(
       "maptiler_api_key",
       std::getenv("MAPTILER_API_KEY") ? std::getenv("MAPTILER_API_KEY") : "");
@@ -399,6 +403,9 @@ private:
   int rgb360_sweep_image_timeout_ms_;
   int rgb360_sweep_pose_timeout_ms_;
   int rgb360_sweep_odom_timeout_ms_;
+  bool allow_motion_during_context_gather_{false};
+  // Goal of the gather running on this thread, so long handlers can see cancels.
+  static thread_local std::shared_ptr<GoalHandle> current_gather_goal_;
   std::string maptiler_api_key_;
   std::string maptiler_api_mode_;
   std::string maptiler_style_id_;
@@ -1079,6 +1086,19 @@ private:
 
   void handle_rgb360_sweep(json& context_json, std::vector<std::string>& uris)
   {
+    // The sweep rotates the robot, and context is gathered before the operator has
+    // approved any plan, so it only runs when motion is explicitly allowed.
+    if (!allow_motion_during_context_gather_) {
+      const std::string message =
+        "motion during context gathering disabled (allow_motion_during_context_gather=false)";
+      context_json["RGB360SWEEP"] = {
+        {"success", false}, {"skipped", true}, {"image_count", 0}, {"images", json::array()},
+        {"message", message}
+      };
+      RCLCPP_INFO(get_logger(), "RGB360SWEEP skipped: %s", message.c_str());
+      return;
+    }
+
     std::string camera_topic = rgb360_sweep_camera_topic_;
     if (camera_topic == "auto") {
       const std::string sim_topic = "/a200_0000/sensors/camera_0/color/image";
@@ -1175,8 +1195,23 @@ private:
     goal.target_tree = rgb360_sweep_tree_id_;
     goal.payload = payload_json;
 
-    auto goal_handle_future = bt_executor_client_->async_send_goal(goal);
+    // If the goal is accepted after we gave up waiting, cancel it at once.
+    auto abandoned = std::make_shared<std::atomic<bool>>(false);
+    rclcpp_action::Client<ExecuteTree>::SendGoalOptions options;
+    options.goal_response_callback =
+      [abandoned, client = bt_executor_client_](ExecuteTreeGoalHandle::SharedPtr handle) {
+        if (handle && abandoned->load()) {
+          client->async_cancel_goal(handle);
+        }
+      };
+    auto goal_handle_future = bt_executor_client_->async_send_goal(goal, options);
     if (goal_handle_future.wait_for(timeout) != std::future_status::ready) {
+      abandoned->store(true);
+      if (goal_handle_future.wait_for(0s) == std::future_status::ready) {
+        if (auto late_handle = goal_handle_future.get()) {
+          cancel_sweep_goal(late_handle);
+        }
+      }
       message = "Timed out sending RGB360SWEEP goal to BT executor";
       return false;
     }
@@ -1188,9 +1223,18 @@ private:
     }
 
     auto result_future = bt_executor_client_->async_get_result(goal_handle);
-    if (result_future.wait_for(timeout) != std::future_status::ready) {
-      message = "Timed out waiting for RGB360SWEEP BT result";
-      return false;
+    const auto deadline = std::chrono::steady_clock::now() +
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(timeout);
+    while (result_future.wait_for(100ms) != std::future_status::ready) {
+      const bool gather_canceled = current_gather_goal_ && current_gather_goal_->is_canceling();
+      if (gather_canceled || std::chrono::steady_clock::now() >= deadline) {
+        // Nobody waits for the sweep any more: stop the robot instead of letting it rotate.
+        message = gather_canceled ?
+          "Context gather canceled during RGB360SWEEP" :
+          "Timed out waiting for RGB360SWEEP BT result";
+        message += "; " + cancel_sweep_goal(goal_handle);
+        return false;
+      }
     }
 
     const auto wrapped_result = result_future.get();
@@ -1203,6 +1247,22 @@ private:
     message = bt_result->return_message;
     return wrapped_result.code == rclcpp_action::ResultCode::SUCCEEDED &&
       bt_result->node_status.status == btcpp_ros2_interfaces::msg::NodeStatus::SUCCESS;
+  }
+
+  std::string cancel_sweep_goal(const ExecuteTreeGoalHandle::SharedPtr & goal_handle)
+  {
+    auto cancel_future = bt_executor_client_->async_cancel_goal(goal_handle);
+    if (cancel_future.wait_for(2s) != std::future_status::ready) {
+      RCLCPP_ERROR(get_logger(), "RGB360SWEEP: BT executor did not answer the cancel request");
+      return "cancel requested, no response from BT executor";
+    }
+    const auto response = cancel_future.get();
+    if (!response || response->return_code != action_msgs::srv::CancelGoal::Response::ERROR_NONE) {
+      RCLCPP_ERROR(get_logger(), "RGB360SWEEP: BT executor rejected the cancel request");
+      return "cancel request rejected by BT executor";
+    }
+    RCLCPP_WARN(get_logger(), "RGB360SWEEP: canceled the sweep goal on the BT executor");
+    return "sweep goal canceled";
   }
 
   json collect_rgb360_sweep_images(
@@ -3828,6 +3888,11 @@ private:
     json context_json;
     std::vector<std::string> attachment_uris;
     append_geo_hint_context(goal->geo_hint, context_json);
+    current_gather_goal_ = goal_handle;
+    struct ClearCurrentGoal
+    {
+      ~ClearCurrentGoal() {current_gather_goal_.reset();}
+    } clear_current_goal;
 
     auto feedback = std::make_shared<GatherContext::Feedback>();
     feedback->stage = "START";
@@ -3899,6 +3964,9 @@ private:
     return now_seconds() - start_sec;
   }
 };
+
+thread_local std::shared_ptr<ContextGathererNode::GoalHandle>
+ContextGathererNode::current_gather_goal_;
 
 int main(int argc, char** argv)
 {

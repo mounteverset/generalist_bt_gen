@@ -232,7 +232,10 @@ succeed with whatever context was collected.
 `find_and_drive_to_nearest_object.xml` requests `GPS_FIX`, `OSM_CONTEXT`,
 `SATELLITE_MAP`, `RGB360SWEEP`, `ROBOT_POSE`, `ANNOTATED_SLAM_MAP_IMAGE`, and
 `FIND_ANYTHING`. The sweep captures RGB images before pose and object context
-are gathered. When `/toLL` is available, the gatherer also georeferences
+are gathered. Because it rotates the robot before the operator has approved a
+plan, `context_gatherer` skips it unless `allow_motion_during_context_gather` is
+`true` (default `false`), and cancels the sweep goal on timeout or when the gather
+is canceled. When `/toLL` is available, the gatherer also georeferences
 FindAnything map poses so the planner can compare the tree area with OSM paths.
 The planner keeps map poses as tree destinations and can add an OSM-derived GPS
 access leg when that geographic relation supports it. The tree executes the GPS
