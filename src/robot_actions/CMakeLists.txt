@@ -45,6 +45,7 @@ add_library(${PROJECT_NAME} SHARED
   src/move_to.cpp
   src/move_to_gps.cpp
   src/gps_waypoint_utils.cpp
+  src/output_path_utils.cpp
   src/take_picture.cpp
   src/distance_traveled.cpp
   src/get_current_pose.cpp
@@ -88,6 +89,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_gps_waypoint_utils test/test_gps_waypoint_utils.cpp)
   target_link_libraries(test_gps_waypoint_utils ${PROJECT_NAME})
+
+  ament_add_gtest(test_output_path_utils test/test_output_path_utils.cpp)
+  target_link_libraries(test_output_path_utils ${PROJECT_NAME})
 
   ament_add_gtest(test_waypoint_marker_frame test/test_waypoint_marker_frame.cpp)
   target_link_libraries(test_waypoint_marker_frame ${PROJECT_NAME})
