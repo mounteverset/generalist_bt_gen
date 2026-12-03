@@ -83,3 +83,114 @@ def test_llm_reviewer_sees_stairway_findings_before_deciding():
         review_method.index('self._invoke_llm(')
     )
     assert 'For osm_steps, identify the affected waypoint segment' in source
+
+
+GEO_POLYGON = {
+    'frame': 'wgs84',
+    'polygon': [[48.0, 11.0], [48.0, 11.1], [48.1, 11.1], [48.1, 11.0]],
+}
+MAP_WATER_GEOFENCE = {
+    'frame': 'map',
+    'polygon': [[0.0, 0.0], [80.0, 0.0], [80.0, 25.0], [0.0, 25.0]],
+}
+
+
+def _gps_waypoint(index, lat, lon):
+    return {'index': index, 'lat': lat, 'lon': lon, 'altitude': 0.0, 'yaw_rad': 0.0}
+
+
+def test_gps_route_inside_geographic_polygon_passes():
+    findings = deterministic_plan_findings(
+        {
+            'waypoints': [_gps_waypoint(1, 48.05, 11.05)],
+            'context_snapshot': {'allowed_polygon': GEO_POLYGON},
+        }
+    )
+
+    assert findings == []
+
+
+def test_gps_route_outside_geographic_polygon_is_rejected():
+    findings = deterministic_plan_findings(
+        {
+            'waypoints': [_gps_waypoint(1, 48.05, 11.05), _gps_waypoint(2, 48.2, 11.05)],
+            'context_snapshot': {'allowed_polygon': GEO_POLYGON},
+        }
+    )
+
+    assert [(f['guard'], f['waypoint_indices'], f['severity']) for f in findings] == [
+        ('allowed_polygon', [2], 'critical')
+    ]
+
+
+def test_gps_route_is_checked_against_map_water_geofence_with_pose_anchor():
+    # Robot at map (10, 10) with this GPS fix; 1e-4 deg lon ~ 7.4 m, lat ~ 11.1 m.
+    context = {
+        'water_geofence': MAP_WATER_GEOFENCE,
+        'ROBOT_POSE': {'frame_id': 'map', 'x': 10.0, 'y': 10.0},
+        'GPS_FIX': {'latitude': 48.28418, 'longitude': 11.608129},
+    }
+    inside = _gps_waypoint(1, 48.28418 + 0.0001, 11.608129 + 0.0005)
+    outside = _gps_waypoint(2, 48.28418 + 0.0002, 11.608129)
+
+    findings = deterministic_plan_findings(
+        {'waypoints': [inside, outside], 'context_snapshot': context}
+    )
+
+    assert [(f['guard'], f['waypoint_indices']) for f in findings] == [
+        ('water_geofence', [2])
+    ]
+
+
+def test_gps_route_uses_explicit_map_origin_anchor():
+    context = {
+        'water_geofence': MAP_WATER_GEOFENCE,
+        'map_origin_wgs84': {
+            'latitude': 48.28418,
+            'longitude': 11.608129,
+            'map_x': 0.0,
+            'map_y': 0.0,
+        },
+    }
+
+    findings = deterministic_plan_findings(
+        {
+            # West of the map origin, i.e. negative x and outside the geofence.
+            'waypoints': [_gps_waypoint(1, 48.28418 + 0.0001, 11.608129 - 0.0001)],
+            'context_snapshot': context,
+        }
+    )
+
+    assert [f['guard'] for f in findings] == ['water_geofence']
+
+
+def test_gps_route_against_map_polygon_without_anchor_fails_closed():
+    findings = deterministic_plan_findings(
+        {
+            'waypoints': [_gps_waypoint(1, 48.2842, 11.6082), _gps_waypoint(2, 48.2843, 11.6083)],
+            'context_snapshot': {
+                'water_geofence': MAP_WATER_GEOFENCE,
+                'GPS_FIX': {'latitude': 48.28418, 'longitude': 11.608129},
+            },
+        }
+    )
+
+    assert len(findings) == 1
+    assert findings[0]['guard'] == 'geofence_unverifiable'
+    assert findings[0]['severity'] == 'critical'
+    assert findings[0]['waypoint_indices'] == [1, 2]
+
+
+def test_pose_anchor_in_other_frame_is_not_used():
+    findings = deterministic_plan_findings(
+        {
+            'waypoints': [_gps_waypoint(1, 48.2842, 11.6082)],
+            'context_snapshot': {
+                'blocked_regions': [{'id': 'pier', 'frame': 'map', 'polygon': [[0, 0], [1, 0], [1, 1]]}],
+                'ROBOT_POSE': {'frame_id': 'odom', 'x': 0.0, 'y': 0.0},
+                'GPS_FIX': {'latitude': 48.2842, 'longitude': 11.6082},
+            },
+        }
+    )
+
+    assert [f['guard'] for f in findings] == ['geofence_unverifiable']
