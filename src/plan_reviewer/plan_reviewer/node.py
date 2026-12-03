@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -471,7 +471,11 @@ class PlanReviewerNode(Node):
         review_input: Dict[str, Any],
         render_info: Dict[str, Any],
     ) -> Dict[str, Any]:
-        deterministic_findings = deterministic_plan_findings(review_input)
+        # Hard checks stay hard when an LLM is added: it can only add judgement.
+        deterministic_findings = [
+            *deterministic_plan_findings(review_input),
+            *self._render_findings(render_info),
+        ]
         review_input['deterministic_findings'] = deterministic_findings
         try:
             raw = self._invoke_llm(review_input, str(render_info.get('image_path') or ''))
@@ -497,7 +501,11 @@ class PlanReviewerNode(Node):
             parsed['summary'] = (
                 'Deterministic safety validation rejected the generated plan.'
             )
-            parsed.setdefault('findings', []).extend(deterministic_findings)
+            findings = parsed.setdefault('findings', [])
+            # The fallback review used on LLM errors already contains them.
+            findings.extend(
+                finding for finding in deterministic_findings if finding not in findings
+            )
             parsed['recommended_action'] = 'block'
         return self._normalize_review(parsed)
 
@@ -645,9 +653,23 @@ class PlanReviewerNode(Node):
                     'recommended_fix': 'Show the route to the operator before execution.',
                 }
             )
+        render_findings = self._render_findings(render_info)
+        if render_findings:
+            status = 'reject'
+            findings.extend(render_findings)
+        return {
+            'status': status,
+            'summary': self._fallback_summary(status),
+            'findings': findings,
+            'recommended_action': self._default_action_for_status(status),
+        }
+
+    @staticmethod
+    def _render_findings(render_info: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Deterministic findings from projecting the plan onto the review map."""
+        findings = []
         for item in render_info.get('waypoint_pixels') or []:
             if item.get('pixel_x') is None or not item.get('in_bounds'):
-                status = 'reject'
                 findings.append(
                     {
                         'severity': 'critical',
@@ -655,11 +677,11 @@ class PlanReviewerNode(Node):
                         'waypoint_indices': [int(item.get('index') or 0)],
                         'description': item.get('reason') or 'Waypoint is not visible on the selected map.',
                         'recommended_fix': 'Regenerate the payload with waypoints inside the map frame.',
+                        'guard': 'waypoint_off_map',
                     }
                 )
         for item in render_info.get('waypoint_area_checks') or []:
             if item.get('in_area') is False:
-                status = 'reject'
                 findings.append(
                     {
                         'severity': 'critical',
@@ -667,14 +689,10 @@ class PlanReviewerNode(Node):
                         'waypoint_indices': [int(item.get('index') or 0)],
                         'description': 'Waypoint is outside the requested exploration polygon.',
                         'recommended_fix': 'Regenerate the payload with all exploration waypoints inside area_polygon.',
+                        'guard': 'outside_area_polygon',
                     }
                 )
-        return {
-            'status': status,
-            'summary': self._fallback_summary(status),
-            'findings': findings,
-            'recommended_action': self._default_action_for_status(status),
-        }
+        return findings
 
     @staticmethod
     def _parse_review_json(raw: str) -> Dict[str, Any]:
