@@ -418,6 +418,51 @@ def test_render_payload_prompt_includes_operator_refinement_notes():
     assert '"REQUEST_HINTS"' in prompt
 
 
+def test_generation_uses_module_contract_check_for_invalid_regex():
+    node = LLMInterfaceNode.__new__(LLMInterfaceNode)
+    node._selection_llm_enabled = True
+    node._payload_schema_enforced = True
+    node._payload_multimodal_enabled = False
+    node._payload_provider = 'openrouter'
+    node._payload_model_name = 'model'
+    node._render_payload_prompt = lambda **_kwargs: 'prompt'
+    node._audit_request = lambda *_args, **_kwargs: None
+    node._audit_response = lambda *_args, **_kwargs: None
+    node._get_payload_chain = lambda: SimpleNamespace(
+        invoke=lambda _variables: SimpleNamespace(content='{"label": "abc"}')
+    )
+    normalizer_calls = []
+
+    def normalize(*_args, **_kwargs):
+        normalizer_calls.append(True)
+        return None
+
+    node._normalize_payload_with_llm = normalize
+    logger = SimpleNamespace(info=lambda *_: None, warning=lambda *_: None)
+    node.get_logger = lambda: logger
+    contract = {
+        'label': {
+            'type': 'string',
+            'default': 'fallback',
+            'schema': {'type': 'string', 'pattern': '(unclosed'},
+        }
+    }
+
+    payload = node._generate_payload_via_llm(
+        context={},
+        contract=contract,
+        subtree_id='tree.xml',
+        user_command='label it',
+        attachment_uris=[],
+    )
+
+    # Same verdict as generated_payload_errors: an invalid contract regex fails.
+    assert generated_payload_errors({'label': 'abc'}, contract)
+    assert normalizer_calls == [True]
+    assert payload == {'label': 'fallback'}
+    assert not hasattr(LLMInterfaceNode, '_payload_matches_contract')
+
+
 def test_prepare_llm_json_text_extracts_json_from_content_parts():
     node = LLMInterfaceNode.__new__(LLMInterfaceNode)
     raw_content = [

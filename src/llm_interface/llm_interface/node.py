@@ -42,7 +42,11 @@ except ModuleNotFoundError:
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from llm_interface.gemini_direct import direct_gemini_runnable
-from llm_interface.payload_validation import generated_payload_errors, osm_five_tree_route
+from llm_interface.payload_validation import (
+    generated_payload_errors,
+    osm_five_tree_route,
+    payload_matches_contract,
+)
 
 
 def _openrouter_generation_metadata(generation_id: str) -> dict[str, Any]:
@@ -1507,7 +1511,7 @@ class LLMInterfaceNode(Node):
             payload = self._coerce_payload_to_contract(payload, contract)
 
             if self._payload_schema_enforced:
-                matches, errors = self._payload_matches_contract(payload, contract)
+                matches, errors = payload_matches_contract(payload, contract)
                 if not matches:
                     schema_errors = "; ".join(errors) or "unknown issues"
                     self.get_logger().warning(
@@ -1522,7 +1526,7 @@ class LLMInterfaceNode(Node):
                         )
                         return self._fallback_payload(context, contract)
                     payload = self._coerce_payload_to_contract(normalized, contract)
-                    matches, errors = self._payload_matches_contract(payload, contract)
+                    matches, errors = payload_matches_contract(payload, contract)
                     if not matches:
                         schema_errors = "; ".join(errors) or "unknown issues"
                         self.get_logger().warning(
@@ -1935,190 +1939,6 @@ class LLMInterfaceNode(Node):
         del subtree_id
         return generated_payload_errors(payload, contract, context)
 
-    def _waypoint_payload_errors(self, payload: dict, context: dict) -> List[str]:
-        errors: List[str] = []
-        if not isinstance(payload, dict):
-            return ["waypoint payload is not an object"]
-        if (
-            self._has_satellite_context(context)
-            and not isinstance(context.get('ANNOTATED_SLAM_MAP_IMAGE'), dict)
-            and not self._has_map_execution_anchor(context)
-        ):
-            errors.append(
-                "geographic waypoint planning requires map execution context; "
-                "SATELLITE_MAP without both GPS_FIX and ROBOT_POSE cannot anchor map-frame waypoints"
-            )
-        if self._coordinate_string_looks_geographic(payload.get('waypoints'), context):
-            errors.append(
-                "waypoints appear to be lat/lon values; waypoints must be executable map-frame x,y,yaw"
-            )
-        return errors
-
-    def _gps_waypoint_payload_errors(self, payload: dict) -> List[str]:
-        if not isinstance(payload, dict):
-            return ["GPS waypoint payload is not an object"]
-        raw_waypoints = payload.get('gps_waypoints')
-        if not isinstance(raw_waypoints, str) or not raw_waypoints.strip():
-            return ["gps_waypoints must contain at least one geographic waypoint"]
-
-        errors: List[str] = []
-        for index, token in enumerate(raw_waypoints.split(';'), start=1):
-            converted = self._gps_waypoint_tuple_from_item(token.strip())
-            if converted is None:
-                errors.append(f"gps_waypoints entry {index} is malformed")
-                continue
-            latitude, longitude, altitude, yaw = (float(value) for value in converted)
-            if not -90.0 <= latitude <= 90.0:
-                errors.append(f"gps_waypoints entry {index} latitude is outside [-90, 90]")
-            if not -180.0 <= longitude <= 180.0:
-                errors.append(f"gps_waypoints entry {index} longitude is outside [-180, 180]")
-            if not all(math.isfinite(value) for value in (latitude, longitude, altitude, yaw)):
-                errors.append(f"gps_waypoints entry {index} contains a non-finite value")
-        return errors
-
-    @staticmethod
-    def _has_satellite_context(context: dict) -> bool:
-        return isinstance(context, dict) and isinstance(context.get('SATELLITE_MAP'), dict)
-
-    @staticmethod
-    def _has_map_execution_anchor(context: dict) -> bool:
-        if not isinstance(context, dict):
-            return False
-        return isinstance(context.get('ROBOT_POSE'), dict) and isinstance(context.get('GPS_FIX'), dict)
-
-    def _coordinate_string_looks_geographic(self, raw_points, context: dict) -> bool:
-        bounds = self._satellite_bounds(context)
-        if not bounds:
-            return False
-        points = self._parse_coordinate_pairs(raw_points)
-        if not points:
-            return False
-        north, south, east, west = bounds
-        return all(south <= x <= north and west <= y <= east for x, y in points)
-
-    @staticmethod
-    def _satellite_bounds(context: dict) -> Optional[Tuple[float, float, float, float]]:
-        if not isinstance(context, dict):
-            return None
-        satellite = context.get('SATELLITE_MAP')
-        if not isinstance(satellite, dict):
-            return None
-        metadata = satellite.get('map_metadata')
-        if not isinstance(metadata, dict):
-            metadata = {}
-        bounds = metadata.get('bounds') or satellite.get('bounds')
-        if not isinstance(bounds, dict):
-            return None
-        try:
-            north = float(bounds.get('north'))
-            south = float(bounds.get('south'))
-            east = float(bounds.get('east'))
-            west = float(bounds.get('west'))
-        except (TypeError, ValueError):
-            return None
-        if north <= south or east <= west:
-            return None
-        return north, south, east, west
-
-    def _parse_coordinate_pairs(self, raw_points) -> List[Tuple[float, float]]:
-        normalized = self._coerce_point_list_value(raw_points)
-        if not normalized:
-            return []
-        points: List[Tuple[float, float]] = []
-        for token in normalized.split(';'):
-            values = [part.strip() for part in token.split(',')]
-            if len(values) < 2:
-                continue
-            try:
-                points.append((float(values[0]), float(values[1])))
-            except ValueError:
-                continue
-        return points
-
-    def _payload_matches_contract(self, payload: dict, contract: dict) -> Tuple[bool, List[str]]:
-        if not isinstance(contract, dict) or not contract:
-            return True, []
-        if not isinstance(payload, dict):
-            return False, ["payload is not an object"]
-        errors: List[str] = []
-        for key, spec in contract.items():
-            if not isinstance(spec, dict):
-                continue
-            is_required = bool(spec.get('required', False))
-            if is_required and key not in payload:
-                errors.append(f"missing required key '{key}'")
-                continue
-            if key not in payload:
-                continue
-            value = payload[key]
-            schema = spec.get('schema')
-            if isinstance(schema, dict):
-                errors.extend(self._validate_schema(key, value, schema))
-                continue
-            expected_type = spec.get('type')
-            if isinstance(expected_type, str) and not self._value_matches_type(value, expected_type):
-                errors.append(f"key '{key}' expected {expected_type}")
-        return len(errors) == 0, errors
-
-    def _validate_schema(self, key: str, value, schema: dict) -> List[str]:
-        errors: List[str] = []
-        schema_type = schema.get('type')
-        if isinstance(schema_type, str) and not self._value_matches_type(value, schema_type):
-            errors.append(f"key '{key}' expected schema type {schema_type}")
-            return errors
-        if schema_type == 'string':
-            pattern = schema.get('pattern')
-            if isinstance(pattern, str):
-                try:
-                    import re
-                    if not re.fullmatch(pattern, str(value).strip()):
-                        errors.append(f"key '{key}' failed pattern match")
-                except re.error as exc:
-                    self.get_logger().warning(
-                        f"Invalid regex pattern for key '{key}': {exc}"
-                    )
-        if schema_type == 'object' and isinstance(value, dict):
-            required_keys = schema.get('required')
-            if isinstance(required_keys, list):
-                for req in required_keys:
-                    if req not in value:
-                        errors.append(f"key '{key}' missing required '{req}'")
-            properties = schema.get('properties')
-            if isinstance(properties, dict):
-                for prop_name, prop_schema in properties.items():
-                    if prop_name not in value or not isinstance(prop_schema, dict):
-                        continue
-                    prop_type = prop_schema.get('type')
-                    if isinstance(prop_type, str) and not self._value_matches_type(
-                        value[prop_name], prop_type
-                    ):
-                        errors.append(
-                            f"key '{key}.{prop_name}' expected {prop_type}"
-                        )
-        if schema_type == 'array' and isinstance(value, list):
-            item_schema = schema.get('items')
-            if isinstance(item_schema, dict):
-                for idx, item in enumerate(value):
-                    item_errors = self._validate_schema(f"{key}[{idx}]", item, item_schema)
-                    errors.extend(item_errors)
-        return errors
-
-    def _value_matches_type(self, value, expected_type: str) -> bool:
-        normalized = expected_type.strip().lower()
-        if normalized in ('bool', 'boolean'):
-            return isinstance(value, bool)
-        if normalized in ('int', 'integer'):
-            return isinstance(value, int) and not isinstance(value, bool)
-        if normalized in ('double', 'float', 'number'):
-            return isinstance(value, (int, float)) and not isinstance(value, bool)
-        if normalized == 'string':
-            return isinstance(value, str)
-        if normalized == 'array':
-            return isinstance(value, list)
-        if normalized == 'object':
-            return isinstance(value, dict)
-        return True
-
     def _normalize_payload_with_llm(
         self,
         prompt_text: str,
@@ -2164,7 +1984,7 @@ class LLMInterfaceNode(Node):
             if normalized is None:
                 continue
             normalized = self._coerce_payload_to_contract(normalized, contract)
-            matches, errors = self._payload_matches_contract(normalized, contract)
+            matches, errors = payload_matches_contract(normalized, contract)
             if matches:
                 return normalized
             schema_errors = "; ".join(errors) or "unknown issues"
