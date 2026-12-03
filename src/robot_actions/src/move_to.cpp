@@ -2,10 +2,9 @@
 
 #include "robot_actions/common.hpp"
 #include "robot_actions/map_waypoint_utils.hpp"
+#include "robot_actions/waypoint_string_utils.hpp"
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
-#include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <string>
 
@@ -52,21 +51,6 @@ BT::PortsList MoveTo::providedPorts()
         "Target frame id for NavigateToPose. Defaults to nav2_goal_frame_id or derived namespace."),
     });
 }
-
-namespace
-{
-
-std::string trim_copy(const std::string & input)
-{
-  auto front = std::find_if_not(input.begin(), input.end(), [](unsigned char c) {return std::isspace(c);});
-  auto back = std::find_if_not(input.rbegin(), input.rend(), [](unsigned char c) {return std::isspace(c);}).base();
-  if (front >= back) {
-    return {};
-  }
-  return std::string(front, back);
-}
-
-}  // namespace
 
 bool MoveTo::setGoal(Goal & goal)
 {

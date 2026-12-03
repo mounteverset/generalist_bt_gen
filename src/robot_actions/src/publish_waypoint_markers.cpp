@@ -2,13 +2,13 @@
 
 #include "robot_actions/common.hpp"
 #include "robot_actions/gps_waypoint_utils.hpp"
+#include "robot_actions/map_waypoint_utils.hpp"
+#include "robot_actions/waypoint_string_utils.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <future>
-#include <sstream>
 #include <string>
 #include <utility>
 
@@ -26,49 +26,6 @@ std::string marker_frame_or_map(
 
 namespace
 {
-
-std::string trim_copy(const std::string & input)
-{
-  const auto front = std::find_if_not(
-    input.begin(), input.end(), [](unsigned char value) {return std::isspace(value);});
-  const auto back = std::find_if_not(
-    input.rbegin(), input.rend(), [](unsigned char value) {return std::isspace(value);}).base();
-  return front < back ? std::string(front, back) : std::string{};
-}
-
-std::vector<std::string> split_entries(const std::string & raw)
-{
-  std::string cleaned = trim_copy(raw);
-  if (cleaned.size() >= 2 && cleaned.front() == '[' && cleaned.back() == ']') {
-    cleaned = cleaned.substr(1, cleaned.size() - 2);
-  }
-
-  std::vector<std::string> entries;
-  std::stringstream stream(cleaned);
-  std::string entry;
-  while (std::getline(stream, entry, ';')) {
-    entry = trim_copy(entry);
-    if (!entry.empty()) {
-      entries.push_back(entry);
-    }
-  }
-  return entries;
-}
-
-bool parse_number(const std::string & raw, double & value)
-{
-  const std::string cleaned = trim_copy(raw);
-  if (cleaned.empty()) {
-    return false;
-  }
-  try {
-    std::size_t consumed = 0;
-    value = std::stod(cleaned, &consumed);
-    return consumed == cleaned.size() && std::isfinite(value);
-  } catch (const std::exception &) {
-    return false;
-  }
-}
 
 template<typename T>
 T parameter_or_declare(
@@ -249,39 +206,22 @@ bool PublishWaypointMarkers::parse_cartesian_waypoint(
   const std::string & raw,
   CartesianWaypoint & waypoint)
 {
-  std::string cleaned = raw;
-  cleaned.erase(
-    std::remove_if(
-      cleaned.begin(), cleaned.end(),
-      [](unsigned char value) {
-        return value == '[' || value == ']' || value == '(' || value == ')';
-      }),
-    cleaned.end());
-
-  std::stringstream stream(cleaned);
-  std::string token;
-  std::vector<double> values;
-  while (std::getline(stream, token, ',')) {
-    double value = 0.0;
-    if (!parse_number(token, value)) {
-      return false;
-    }
-    values.push_back(value);
-  }
-  if (values.size() < 2 || values.size() > 3) {
+  double x = 0.0;
+  double y = 0.0;
+  double yaw = 0.0;
+  if (!parse_map_waypoint(raw, x, y, yaw)) {
     return false;
   }
-
-  waypoint.point.x = values[0];
-  waypoint.point.y = values[1];
+  waypoint.point.x = x;
+  waypoint.point.y = y;
   waypoint.point.z = 0.0;
-  waypoint.yaw = values.size() == 3 ? values[2] : 0.0;
+  waypoint.yaw = yaw;
   return true;
 }
 
 void PublishWaypointMarkers::parse_map_waypoints(const std::string & raw)
 {
-  const auto entries = split_entries(raw);
+  const auto entries = split_waypoint_entries(raw);
   for (std::size_t index = 0; index < entries.size(); ++index) {
     CartesianWaypoint waypoint;
     if (!parse_cartesian_waypoint(entries[index], waypoint)) {

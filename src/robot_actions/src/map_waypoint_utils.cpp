@@ -1,7 +1,8 @@
 #include "robot_actions/map_waypoint_utils.hpp"
 
+#include "robot_actions/waypoint_string_utils.hpp"
+
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <sstream>
 #include <string>
@@ -9,23 +10,6 @@
 
 namespace robot_actions
 {
-
-namespace
-{
-
-std::string trim_copy(const std::string & input)
-{
-  const auto front = std::find_if_not(
-    input.begin(), input.end(), [](unsigned char c) {return std::isspace(c);});
-  const auto back = std::find_if_not(
-    input.rbegin(), input.rend(), [](unsigned char c) {return std::isspace(c);}).base();
-  if (front >= back) {
-    return {};
-  }
-  return std::string(front, back);
-}
-
-}  // namespace
 
 bool parse_map_waypoint(const std::string & raw, double & x, double & y, double & yaw)
 {
