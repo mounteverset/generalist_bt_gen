@@ -799,8 +799,17 @@ def test_gps_payload_validation_accepts_geographic_waypoints():
         )
     }
 
+    # Stair-free OSM coverage: GPS routes fail closed without OSM_CONTEXT.
+    context = {
+        'OSM_CONTEXT': {
+            'center': {'lat': 48.2848, 'lon': 11.6077},
+            'radius_m': 750.0,
+            'steps_features': [],
+        }
+    }
+
     errors = node._generated_payload_errors(
-        'gps_temperature_logging.xml', payload, contract, {}
+        'gps_temperature_logging.xml', payload, contract, context
     )
 
     assert errors == []

@@ -70,9 +70,10 @@ def deterministic_plan_findings(
     findings: list[dict[str, Any]] = []
     for error in gps_stairway_errors(review_input.get("payload_json"), context):
         segment_match = re.search(r"gps_waypoints segment (\d+) approaches", error)
+        segment = int(segment_match.group(1)) if segment_match else None
+        # Segment 0 is the leg from the robot's position to waypoint 1.
         waypoint_indices = (
-            [int(segment_match.group(1)), int(segment_match.group(1)) + 1]
-            if segment_match else []
+            [] if segment is None else [1] if segment == 0 else [segment, segment + 1]
         )
         findings.append(
             {
