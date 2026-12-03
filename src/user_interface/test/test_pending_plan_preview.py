@@ -422,3 +422,36 @@ def test_satellite_preview_falls_back_when_detail_misses_waypoints():
     assert normalized['map_preview']['zoom'] == 15
     assert normalized['map_preview']['uri'].endswith('satellite_overview.png')
     assert len(normalized['map_previews']) == 2
+
+
+def test_mixed_gps_and_map_plan_keeps_both_routes():
+    plan = {
+        'session_id': 'session-6',
+        'payload_json': json.dumps(
+            {'gps_waypoints': '48.1,11.2,0', 'waypoints': '1,2,0; 3,4,0'}
+        ),
+    }
+
+    normalized = normalize_pending_plan(plan, lambda uri: uri)
+
+    assert [(w['index'], w['lat'], w['lon']) for w in normalized['waypoints']] == [
+        (1, 48.1, 11.2)
+    ]
+    assert [(w['index'], w['x'], w['y'], w['route']) for w in normalized['map_waypoints']] == [
+        (2, 1.0, 2.0, 'map'),
+        (3, 3.0, 4.0, 'map'),
+    ]
+    assert normalized['map_waypoint_count'] == 2
+
+
+def test_single_route_plans_have_no_extra_map_targets():
+    gps_only = normalize_pending_plan(
+        {'payload_json': json.dumps({'gps_waypoints': '48.1,11.2,0'})}, lambda uri: uri
+    )
+    map_only = normalize_pending_plan(
+        {'payload_json': json.dumps({'waypoints': '1,2,0; 3,4,0'})}, lambda uri: uri
+    )
+
+    assert gps_only['map_waypoints'] == []
+    assert map_only['map_waypoints'] == []
+    assert [w['index'] for w in map_only['waypoints']] == [1, 2]

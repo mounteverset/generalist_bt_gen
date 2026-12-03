@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from plan_reviewer.safety_validation import deterministic_plan_findings
@@ -194,3 +195,38 @@ def test_pose_anchor_in_other_frame_is_not_used():
     )
 
     assert [f['guard'] for f in findings] == ['geofence_unverifiable']
+
+
+def test_map_target_of_mixed_plan_in_blocked_region_is_rejected(tmp_path):
+    from plan_reviewer.renderer import render_plan_review_image
+
+    context = {
+        'blocked_regions': [
+            {'id': 'pond', 'frame': 'map', 'polygon': [[2.0, 3.0], [4.0, 3.0], [4.0, 5.0], [2.0, 5.0]]}
+        ]
+    }
+    render_info = render_plan_review_image(
+        session_id='session-6',
+        subtree_id='find_and_drive_to_nearest_object.xml',
+        user_command='drive to the bench',
+        payload_json=json.dumps(
+            {'gps_waypoints': '48.1,11.2,0', 'waypoints': '1,2,0; 3,4,0'}
+        ),
+        context_snapshot_json=json.dumps(context),
+        attachment_uris=[],
+        output_directory=tmp_path,
+    )
+
+    findings = deterministic_plan_findings(
+        {
+            'waypoints': render_info['waypoints'],
+            'map_waypoints': render_info['map_waypoints'],
+            'context_snapshot': context,
+        }
+    )
+
+    # The GPS point cannot be put into the map frame without an anchor; the map
+    # target 3 (3, 4) lies inside the pond.
+    assert ('blocked_or_exclusion_region', [3], 'critical') in [
+        (f['guard'], f['waypoint_indices'], f['severity']) for f in findings
+    ]

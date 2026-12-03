@@ -205,9 +205,12 @@ def deterministic_plan_findings(
     # Polygon label -> waypoint indices that could not be put into its frame.
     unverifiable: dict[str, list[int]] = {}
 
-    for fallback_index, waypoint in enumerate(
-        review_input.get("waypoints") or [], start=1
-    ):
+    # map_waypoints: map-frame targets of plans that also have a GPS leg.
+    route = [
+        *(review_input.get("waypoints") or []),
+        *(review_input.get("map_waypoints") or []),
+    ]
+    for fallback_index, waypoint in enumerate(route, start=1):
         if not isinstance(waypoint, Mapping):
             continue
         index = int(waypoint.get("index") or fallback_index)

@@ -148,6 +148,7 @@ def test_review_input_includes_context_contract_and_image_uri():
         'map_available': True,
         'normalized_plan': {'map_preview': {'map_metadata': {'bounds': {'north': 1}}}},
         'waypoints': [{'index': 1, 'x': 1.0, 'y': 2.0}],
+        'map_waypoints': [{'index': 2, 'x': 3.0, 'y': 4.0, 'route': 'map'}],
         'object_locations': [{'index': 1, 'query': 'loading bay sign', 'x': 1.0, 'y': 2.0}],
         'waypoint_pixels': [{'index': 1, 'pixel_x': 10, 'pixel_y': 20, 'in_bounds': True}],
         'object_location_pixels': [
@@ -166,6 +167,7 @@ def test_review_input_includes_context_contract_and_image_uri():
     assert review_input['context_focus']['FIND_ANYTHING']['query'] == 'loading bay sign'
     assert review_input['object_locations'][0]['query'] == 'loading bay sign'
     assert review_input['review_image_uri'].endswith('plan_review.png')
+    assert review_input['map_waypoints'] == [{'index': 2, 'x': 3.0, 'y': 4.0, 'route': 'map'}]
 
 
 def test_llm_prompt_keeps_focused_context_without_duplicate_snapshot():

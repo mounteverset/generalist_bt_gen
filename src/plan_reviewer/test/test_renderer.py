@@ -196,3 +196,61 @@ def test_render_find_anything_locations_as_query_labeled_markers(tmp_path):
     assert result['object_location_pixels'][0]['frame_matches'] is True
     with Image.open(result['image_path']) as rendered:
         assert rendered.convert('RGB').getpixel((25, 60)) == (217, 70, 239)
+
+
+MIXED_PAYLOAD = {'gps_waypoints': '48.1,11.2,0', 'waypoints': '1,2,0; 3,4,0'}
+
+
+def test_mixed_plan_draws_map_targets_on_planar_map(tmp_path):
+    image_path = tmp_path / 'slam_map.png'
+    Image.new('RGB', (100, 100), 'white').save(image_path)
+    context = {
+        'ANNOTATED_SLAM_MAP_IMAGE': {
+            'uri': image_path.as_uri(),
+            'map_metadata': {'resolution_m_per_px': 0.1, 'origin': {'x': 0.0, 'y': 0.0}},
+        }
+    }
+
+    result = render_plan_review_image(
+        session_id='session-6',
+        subtree_id='find_and_drive_to_nearest_object.xml',
+        user_command='drive to the bench',
+        payload_json=json.dumps(MIXED_PAYLOAD),
+        context_snapshot_json=json.dumps(context),
+        attachment_uris=[],
+        output_directory=tmp_path,
+    )
+
+    assert [w['index'] for w in result['map_waypoints']] == [2, 3]
+    assert [(p['pixel_x'], p['pixel_y']) for p in result['map_waypoint_pixels']] == [
+        (10.0, 80.0),
+        (30.0, 60.0),
+    ]
+
+
+def test_mixed_plan_on_geographic_map_warns_about_undrawn_map_targets(tmp_path):
+    image_path = tmp_path / 'satellite_map.png'
+    Image.new('RGB', (100, 100), 'white').save(image_path)
+    context = {
+        'SATELLITE_MAP': {
+            'uri': image_path.as_uri(),
+            'map_metadata': {
+                'bounds': {'north': 48.2, 'south': 48.0, 'east': 11.3, 'west': 11.1},
+            },
+        }
+    }
+
+    result = render_plan_review_image(
+        session_id='session-6',
+        subtree_id='find_and_drive_to_nearest_object.xml',
+        user_command='drive to the bench',
+        payload_json=json.dumps(MIXED_PAYLOAD),
+        context_snapshot_json=json.dumps(context),
+        attachment_uris=[],
+        output_directory=tmp_path,
+    )
+
+    assert len(result['waypoints']) == 1
+    assert len(result['map_waypoints']) == 2
+    assert result['map_waypoint_pixels'] == []
+    assert any('2 map-frame target(s)' in warning for warning in result['render_warnings'])

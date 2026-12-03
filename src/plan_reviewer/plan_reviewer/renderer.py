@@ -45,6 +45,7 @@ def render_plan_review_image(
     normalized = normalize_pending_plan(plan, lambda uri: uri) or plan
     map_preview = normalized.get('map_preview')
     waypoints = list(normalized.get('waypoints') or [])
+    map_waypoints = list(normalized.get('map_waypoints') or [])
     area_polygon = list(normalized.get('area_polygon') or [])
     frontiers = list(normalized.get('frontiers') or [])
     object_locations = extract_find_anything_locations(
@@ -53,6 +54,7 @@ def render_plan_review_image(
     render_info: Dict[str, Any] = {
         'normalized_plan': normalized,
         'waypoints': waypoints,
+        'map_waypoints': map_waypoints,
         'area_polygon': area_polygon,
         'frontiers': frontiers,
         'object_locations': object_locations,
@@ -60,6 +62,7 @@ def render_plan_review_image(
         'image_uri': '',
         'image_path': '',
         'waypoint_pixels': [],
+        'map_waypoint_pixels': [],
         'area_polygon_pixels': [],
         'frontier_pixels': [],
         'object_location_pixels': [],
@@ -101,6 +104,18 @@ def render_plan_review_image(
         for location in object_locations
     ]
     render_info['waypoint_pixels'] = waypoint_pixels
+    map_waypoint_pixels = []
+    if map_waypoints and map_preview.get('coordinate_mode') == 'geographic':
+        render_info['render_warnings'].append(
+            f'{len(map_waypoints)} map-frame target(s) cannot be projected onto the '
+            'geographic map preview and are not drawn.'
+        )
+    elif map_waypoints:
+        map_waypoint_pixels = [
+            waypoint_pixel(waypoint, map_preview, width, height)
+            for waypoint in map_waypoints
+        ]
+    render_info['map_waypoint_pixels'] = map_waypoint_pixels
     render_info['area_polygon_pixels'] = area_polygon_pixels
     render_info['frontier_pixels'] = frontier_pixels
     render_info['object_location_pixels'] = object_location_pixels
@@ -155,6 +170,27 @@ def render_plan_review_image(
         text_w = bbox[2] - bbox[0]
         text_h = bbox[3] - bbox[1]
         draw.text((x - text_w / 2, y - text_h / 2), label, fill=(255, 255, 255, 255), font=font)
+
+    # Map-frame targets of mixed GPS/map plans: purple numbered squares.
+    for item in map_waypoint_pixels:
+        x = item.get('pixel_x')
+        y = item.get('pixel_y')
+        if x is None or y is None:
+            continue
+        draw.rectangle(
+            (x - radius, y - radius, x + radius, y + radius),
+            fill=(124, 58, 237, 245),
+            outline=(255, 255, 255, 250),
+            width=2,
+        )
+        label = str(item.get('index', ''))
+        bbox = draw.textbbox((0, 0), label, font=font)
+        draw.text(
+            (x - (bbox[2] - bbox[0]) / 2, y - (bbox[3] - bbox[1]) / 2),
+            label,
+            fill=(255, 255, 255, 255),
+            font=font,
+        )
 
     frontier_radius = max(6, min(width, height) // 60)
     for item in frontier_pixels:

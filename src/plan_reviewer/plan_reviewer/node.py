@@ -111,6 +111,7 @@ REVIEW_PROMPT_TEMPLATE = """You are a plan safety reviewer for the deployed robo
 Review the generated waypoint plan using the rendered map image and JSON context.
 OSM and satellite geometry are reasoning context. MoveTo executes x,y,yaw map-frame waypoints; MoveToGPS executes geographic waypoints through FollowGPSWaypoints.
 FindAnything results are shown as magenta crosshair rings labeled with the object query; planned waypoints remain blue numbered circles.
+When a plan has both gps_waypoints and map-frame waypoints, `waypoints` is the GPS leg and `map_waypoints` lists the map-frame MoveTo targets driven afterwards (purple numbered squares on planar maps).
 
 Review criteria:
 - Mission fulfillment: requested count/coverage, refinement request honored, obvious omissions.
@@ -442,10 +443,12 @@ class PlanReviewerNode(Node):
             'map_preview': map_preview or {},
             'map_metadata': map_metadata or {},
             'waypoints': render_info.get('waypoints') or [],
+            'map_waypoints': render_info.get('map_waypoints') or [],
             'area_polygon': render_info.get('area_polygon') or [],
             'frontiers': render_info.get('frontiers') or [],
             'object_locations': render_info.get('object_locations') or [],
             'waypoint_pixels': render_info.get('waypoint_pixels') or [],
+            'map_waypoint_pixels': render_info.get('map_waypoint_pixels') or [],
             'area_polygon_pixels': render_info.get('area_polygon_pixels') or [],
             'frontier_pixels': render_info.get('frontier_pixels') or [],
             'object_location_pixels': render_info.get('object_location_pixels') or [],
