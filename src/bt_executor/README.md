@@ -50,8 +50,6 @@ Key parameters:
 | `behavior_trees` | List of `package/subfolder` entries that contain BT XML files to pre-register. | `["bt_executor/trees"]` |
 | `status_topic` / `active_node_topic` | Topics publishing textual status + active subtree for UI/mission coordinator. | `/mission_coordinator/status_text`, `/mission_coordinator/active_subtree` |
 | `enable_debug_logging` | Enables verbose BT execution logs (per-tick blackboard dump + robot action debug traces). Keep `false` for normal operation. | `false` |
-| `auto_restart_on_failure` | When `false`, the BT stops on failures so the mission coordinator can react; set `true` for continuous retries. | `false` |
-| `feedback_rate_hz` | Frequency for `onLoopFeedback` publishing. | `5.0` Hz |
 
 ## Launching
 
@@ -85,7 +83,7 @@ a MarkerArray display; use `target/map` as the fixed frame when SLAM is active.
 The default behavior tree, `temperature_logging.xml`, executes a waypoint
 temperature logging mission:
 
-1. `ParseWaypoints` converts the raw mission payload string (written to `waypoints_raw` on the blackboard) into a `BT::SharedQueue<std::string>` called `waypoint_queue`.
+1. `ParseWaypoints` converts the payload's `waypoints` string (loaded onto the blackboard by `onTreeCreated`) into a `BT::SharedQueue<std::string>` called `waypoint_queue`.
 2. `LoopString` iterates over `waypoint_queue`, handing each `"x,y,yaw"` entry to its child subtree.
 3. Each iteration runs `MoveTo` with the current waypoint string, proxying to the Nav2 `NavigateToPose` action.
 4. After reaching the waypoint, `LogTemperature` triggers a telemetry logging service call using the `logfile_path` also injected via the payload.

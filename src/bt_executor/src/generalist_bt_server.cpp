@@ -41,22 +41,6 @@ GeneralistBehaviorTreeServer::GeneralistBehaviorTreeServer(const rclcpp::NodeOpt
       "enable_debug_logging", false);
   }
 
-  if (node_handle->has_parameter("auto_restart_on_failure")) {
-    auto_restart_on_failure_ =
-      node_handle->get_parameter("auto_restart_on_failure").as_bool();
-  } else {
-    auto_restart_on_failure_ = node_handle->declare_parameter<bool>(
-      "auto_restart_on_failure", false);
-  }
-
-  if (node_handle->has_parameter("feedback_rate_hz")) {
-    feedback_rate_hz_ =
-      node_handle->get_parameter("feedback_rate_hz").as_double();
-  } else {
-    feedback_rate_hz_ = node_handle->declare_parameter<double>(
-      "feedback_rate_hz", 5.0);
-  }
-
   if (node_handle->has_parameter("plugin_directories")) {
     plugin_directories_ =
       node_handle->get_parameter("plugin_directories").as_string_array();
@@ -81,7 +65,6 @@ void GeneralistBehaviorTreeServer::onTreeCreated(BT::Tree & tree)
 
   blackboard->set<std::string>("logfile_path", "/tmp/mission_temp_log.txt");
   blackboard->set("user_command", payload);
-  blackboard->set<std::string>("waypoints_raw", "");
   const auto payload_json = parse_payload_json(payload, node()->get_logger());
   const auto stats = load_payload_into_blackboard(
     blackboard, payload_json, node()->get_logger(), enable_debug_logging_);
@@ -89,15 +72,6 @@ void GeneralistBehaviorTreeServer::onTreeCreated(BT::Tree & tree)
     RCLCPP_INFO(
       node()->get_logger(), "Loaded %zu payload entries into the blackboard (warnings=%zu).",
       stats.entries_written, stats.warnings);
-  }
-
-  const auto waypoint_it = payload_json.find("waypoints");
-  if (waypoint_it != payload_json.end()) {
-    if (waypoint_it->is_string()) {
-      blackboard->set("waypoints", waypoint_it->get<std::string>());
-    } else {
-      blackboard->set("waypoints", waypoint_it->dump());
-    }
   }
 }
 
@@ -111,7 +85,7 @@ std::optional<BT::NodeStatus> GeneralistBehaviorTreeServer::onLoopAfterTick(BT::
   const auto active_name = tree().rootNode() ? tree().rootNode()->name() : std::string("unknown");
   publish_active_node(active_name);
 
-  if (status == BT::NodeStatus::FAILURE && !auto_restart_on_failure_) {
+  if (status == BT::NodeStatus::FAILURE) {
     RCLCPP_WARN(node()->get_logger(), "Tree reported FAILURE. Stopping execution.");
     return status;
   }
