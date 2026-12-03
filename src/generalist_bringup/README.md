@@ -2,6 +2,13 @@
 
 Holds project-wide configuration bundles and launch files. Use the `generalist_bringup.launch.py` entrypoint to start the default behavior tree executor with the shared parameter file located in `config/bt_executor_params.yaml`.
 
+The bringup does not start a temperature sensor service for the Husky. In
+simulation, add `use_dummy_temperature:=true` to start `dummy_log_temperature_node`,
+a fake `/log_temperature` service that always succeeds; never enable it on the
+robot, where `LogTemperature` would log its fake readings. The BlueBoat
+temperature bridge (`blueboat_temperature_service.py`) always runs: it serves the
+latest real `/green/temperature` sample and fails while none has arrived.
+
 For BlueBoat, start MAVROS with the hardware UDP endpoint:
 
 ```bash

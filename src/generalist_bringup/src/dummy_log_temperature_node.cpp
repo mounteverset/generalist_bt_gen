@@ -18,7 +18,9 @@ public:
         response->message = "Dummy log_temperature service: success";
       });
 
-    RCLCPP_INFO(this->get_logger(), "Dummy /log_temperature Trigger service ready.");
+    RCLCPP_WARN(
+      this->get_logger(),
+      "Dummy /log_temperature Trigger service ready: SIMULATED sensor, every reading is fake.");
   }
 
 private:
