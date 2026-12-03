@@ -69,12 +69,6 @@ def default_tree_metadata_file() -> str:
     )
 
 
-class _YieldOnce:
-    def __await__(self):
-        yield None
-        return None
-
-
 @dataclass
 class CoordinatorParams:
     mission_action_name: str
@@ -1785,14 +1779,28 @@ class MissionCoordinatorNode(Node):
         return await client.call_async(request)
 
     async def _call_service_with_timeout(self, client, request, timeout_sec: float):
+        # Await the rclpy future directly so the task sleeps until the response or the
+        # one-shot timer cancels it; a cancelled future resumes the awaiting task.
         future = client.call_async(request)
-        deadline = time.monotonic() + max(0.1, timeout_sec)
-        while not future.done():
-            if time.monotonic() >= deadline:
+
+        def _on_timeout():
+            timer.cancel()
+            if not future.done():
                 future.cancel()
-                raise TimeoutError(f'service call timed out after {timeout_sec:.1f}s')
-            await _YieldOnce()
-        return future.result()
+
+        timer = self.create_timer(
+            max(0.1, timeout_sec),
+            _on_timeout,
+            callback_group=self._service_callback_group,
+        )
+        try:
+            result = await future
+        finally:
+            timer.cancel()
+            self.destroy_timer(timer)
+        if future.cancelled():
+            raise TimeoutError(f'service call timed out after {timeout_sec:.1f}s')
+        return result
 
     @staticmethod
     def _truncate_for_log(text: str, limit: int = 1200) -> str:
