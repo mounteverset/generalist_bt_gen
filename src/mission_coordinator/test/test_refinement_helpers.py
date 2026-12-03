@@ -696,3 +696,85 @@ def test_refine_rejected_plan_reuses_existing_context_without_regather():
     assert create_payload_calls[0]['prior_payload_json'] == '{"waypoints": "1.0,2.0,0.0"}'
     assert create_payload_calls[0]['prior_reasoning'] == 'Original payload.'
     assert 'using existing context' in statuses[0]
+
+
+class _PendingFuture:
+    """Minimal stand-in for an rclpy Future: awaiting it suspends until done or cancelled."""
+
+    def __init__(self):
+        self._state = 'PENDING'
+        self._result = None
+
+    def __await__(self):
+        if self._state == 'PENDING':
+            yield self
+        return self._result
+
+    def done(self):
+        return self._state == 'FINISHED'
+
+    def cancelled(self):
+        return self._state == 'CANCELLED'
+
+    def cancel(self):
+        if self._state == 'PENDING':
+            self._state = 'CANCELLED'
+
+    def set_result(self, result):
+        self._result = result
+        self._state = 'FINISHED'
+
+
+def _timeout_test_node(future):
+    node = MissionCoordinatorNode.__new__(MissionCoordinatorNode)
+    node._service_callback_group = object()
+    timers = []
+    destroyed = []
+
+    def create_timer(period, callback, callback_group=None):
+        timer = SimpleNamespace(period=period, callback=callback, cancelled=False)
+        timer.cancel = lambda: setattr(timer, 'cancelled', True)
+        timers.append(timer)
+        return timer
+
+    node.create_timer = create_timer
+    node.destroy_timer = destroyed.append
+    client = SimpleNamespace(call_async=lambda _request: future)
+    return node, client, timers, destroyed
+
+
+def test_call_service_with_timeout_suspends_on_future_and_raises_after_timer():
+    future = _PendingFuture()
+    node, client, timers, destroyed = _timeout_test_node(future)
+    coro = node._call_service_with_timeout(client, object(), 2.5)
+
+    # The coroutine suspends on the future itself instead of yielding None in a loop.
+    assert coro.send(None) is future
+    assert timers[0].period == 2.5
+
+    timers[0].callback()
+    assert future.cancelled()
+    try:
+        coro.send(None)
+    except TimeoutError as exc:
+        assert 'timed out after 2.5s' in str(exc)
+    else:
+        raise AssertionError('expected TimeoutError')
+    assert destroyed == [timers[0]]
+
+
+def test_call_service_with_timeout_returns_result_and_destroys_timer():
+    future = _PendingFuture()
+    node, client, timers, destroyed = _timeout_test_node(future)
+    coro = node._call_service_with_timeout(client, object(), 5.0)
+
+    assert coro.send(None) is future
+    future.set_result('response')
+    try:
+        coro.send(None)
+    except StopIteration as stop:
+        assert stop.value == 'response'
+    else:
+        raise AssertionError('expected the coroutine to finish')
+    assert timers[0].cancelled
+    assert destroyed == [timers[0]]
