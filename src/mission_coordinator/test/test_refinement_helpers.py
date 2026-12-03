@@ -1,10 +1,12 @@
 import json
 import sys
+import threading
 import types
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import yaml
 
 
@@ -604,10 +606,11 @@ def test_stairway_retry_payload_is_forwarded_to_plan_review():
         reasoning='Generated payload failed validation: gps_waypoints segment 14 approaches OSM steps way 1550307404 within 1.5 m',
     )
 
-    async def call_service(_client, _request):
+    async def call_service(_client, _request, _timeout_sec):
         return draft
 
-    node._call_service = call_service
+    node._call_service_with_timeout = call_service
+    node.params.payload_timeout_sec = 300.0
     result = asyncio.run(node._create_payload(
         'gps_temperature_logging.xml',
         SimpleNamespace(session_id='test', command='drive around lake'),
@@ -728,6 +731,9 @@ class _PendingFuture:
 def _timeout_test_node(future):
     node = MissionCoordinatorNode.__new__(MissionCoordinatorNode)
     node._service_callback_group = object()
+    node._state_lock = threading.Lock()
+    node._abort_requested_session = ''
+    node._inflight_cancel = None
     timers = []
     destroyed = []
 
@@ -778,3 +784,155 @@ def test_call_service_with_timeout_returns_result_and_destroys_timer():
         raise AssertionError('expected the coroutine to finish')
     assert timers[0].cancelled
     assert destroyed == [timers[0]]
+
+
+def _mission_harness(future):
+    node, client, timers, _destroyed = _timeout_test_node(future)
+    node.params = SimpleNamespace(
+        demo_mode=False,
+        create_payload_service='/create_payload',
+        payload_timeout_sec=300.0,
+        plan_review_max_refinements=1,
+    )
+    node.debug_logging = False
+    node._active_session_id = 'session-8'
+    node._lifecycle_state = 'IDLE'
+    node._active_bt_goal_handle = None
+    node._operator_feedback = {}
+    node._refinement_history = {}
+    node._pending_decisions = {}
+    statuses = []
+    lifecycle = []
+
+    def set_lifecycle_state(state):
+        lifecycle.append(state)
+        node._lifecycle_state = state
+
+    async def validate_mission(_goal):
+        return ['temperature_logging.xml']
+
+    async def select_behavior_tree(_goal, _candidates):
+        return 'temperature_logging.xml'
+
+    async def gather_context(_tree_id, _goal):
+        return SimpleNamespace(success=True, context_json='{}', attachment_uris=[])
+
+    logger = SimpleNamespace(
+        info=lambda *_: None, warn=lambda *_: None, error=lambda *_: None
+    )
+    node.get_logger = lambda: logger
+    node._log_debug = lambda _message: None
+    node._publish_status = statuses.append
+    node._publish_active_subtree = lambda _name: None
+    node._clear_pending_plan = lambda: None
+    node._set_last_result = lambda _payload: None
+    node._set_lifecycle_state = set_lifecycle_state
+    node._snapshot_state = lambda: {'lifecycle_state': node._lifecycle_state}
+    node._validate_mission = validate_mission
+    node._select_behavior_tree = select_behavior_tree
+    node._gather_context = gather_context
+    node._wait_for_service = lambda *_args: True
+    node._subtree_contract_for_tree = lambda _tree: '{}'
+    node._create_payload_client = client
+
+    goal_handle = SimpleNamespace(
+        request=SimpleNamespace(
+            session_id='session-8', command='log temperature', context_json=''
+        ),
+        is_cancel_requested=False,
+        outcomes=[],
+    )
+    goal_handle.succeed = lambda: goal_handle.outcomes.append('succeed')
+    goal_handle.canceled = lambda: goal_handle.outcomes.append('canceled')
+    goal_handle.abort = lambda: goal_handle.outcomes.append('abort')
+    return node, goal_handle, timers, statuses, lifecycle
+
+
+def _finish(coro):
+    with pytest.raises(StopIteration) as stop:
+        coro.send(None)
+    return stop.value.value
+
+
+def test_payload_call_that_never_answers_times_out_and_fails_mission():
+    future = _PendingFuture()
+    node, goal_handle, timers, statuses, lifecycle = _mission_harness(future)
+    coro = node._execute_mission(goal_handle)
+
+    assert coro.send(None) is future
+    assert timers[0].period == 300.0
+    timers[0].callback()
+    result = _finish(coro)
+
+    assert future.cancelled()
+    assert result.accepted is False
+    assert result.outcome_message == 'CreatePayload failed.'
+    assert 'CreatePayload timed out after 300.0s.' in statuses
+    assert 'FAILED' in lifecycle
+    assert goal_handle.outcomes == ['succeed']
+    assert node._active_session_id == ''
+
+
+@pytest.mark.parametrize('via_mission_cancel', [False, True])
+def test_abort_cancels_pending_payload_call_and_cancels_mission(via_mission_cancel):
+    future = _PendingFuture()
+    node, goal_handle, timers, statuses, lifecycle = _mission_harness(future)
+    coro = node._execute_mission(goal_handle)
+
+    assert coro.send(None) is future
+    if via_mission_cancel:
+        assert node._cancel_callback(goal_handle) == coordinator_node.CancelResponse.ACCEPT
+        goal_handle.is_cancel_requested = True
+    else:
+        ok, message = node._request_abort('session-8')
+        assert ok and 'Abort requested' in message
+    assert future.cancelled()
+    result = _finish(coro)
+
+    assert result.accepted is False
+    assert result.outcome_message == 'Mission aborted by operator.'
+    assert 'CANCELED' in lifecycle
+    assert 'FAILED' not in lifecycle
+    assert goal_handle.outcomes == ['canceled' if via_mission_cancel else 'succeed']
+    assert timers[0].cancelled
+
+
+def test_abort_during_bt_goal_send_cancels_goal_once_handle_is_stored():
+    node = MissionCoordinatorNode.__new__(MissionCoordinatorNode)
+    node._state_lock = threading.Lock()
+    node._abort_requested_session = ''
+    node._active_bt_goal_handle = None
+    node._log_debug = lambda _message: None
+    node._wait_for_bt_executor = lambda: True
+    node._bt_feedback = lambda _msg: None
+    cancel_calls = []
+
+    async def get_result():
+        return SimpleNamespace(
+            status=coordinator_node.GoalStatus.STATUS_CANCELED, result=None
+        )
+
+    bt_goal_handle = SimpleNamespace(
+        accepted=True,
+        cancel_goal_async=lambda: cancel_calls.append(True),
+        get_result_async=get_result,
+    )
+
+    async def send_goal():
+        # The abort arrives while the goal is in flight, before the handle is stored.
+        node._abort_requested_session = 'session-8'
+        return bt_goal_handle
+
+    node._bt_executor_client = SimpleNamespace(
+        send_goal_async=lambda _goal, feedback_callback=None: send_goal()
+    )
+
+    status, message, aborted = asyncio.run(
+        node._execute_behavior_tree(
+            'temperature_logging.xml', SimpleNamespace(session_id='session-8'), '{}'
+        )
+    )
+
+    assert cancel_calls == [True]
+    assert aborted is True
+    assert message == 'Mission aborted by operator.'

@@ -33,8 +33,9 @@ Default values live in `config/mission_coordinator_params.yaml` and can be suppl
 | `enable_mission_reasoner` | Toggle the hard pre-selection capability gate. | `true` |
 | `require_operator_accept` | If true, wait for UI acknowledgement before running BT (can be bypassed per mission with `context_json.auto_execute=true`). | `true` |
 | `demo_mode` | Skip ROS calls and emit mock responses (dev aid). | `true` |
-| `llm_timeout_sec` | Timeout for LLM planning service. | `45.0` |
+| `llm_timeout_sec` | Timeout for the `mission_reasoner` validation call; keep it above the reasoner's `llm_extraction_timeout_sec`. On timeout the mission is refused. | `60.0` |
 | `selection_timeout_sec` | Timeout for behavior-tree selection service before local fallback. | `15.0` |
+| `payload_timeout_sec` | Timeout for the `CreatePayload` call. Payload generation can make several LLM requests (each up to `llm_interface` `payload_timeout_sec`), so keep this well above that value. On timeout the mission fails. | `300.0` |
 | `bt_timeout_sec` | Timeout for BT executor action. | `120.0` |
 | `spin_period_sec` | Main executor spin period. | `0.1` |
 | `transcript_directory` | Directory for mission transcripts/logs. | `~/.generalist_bt/mission_logs` |

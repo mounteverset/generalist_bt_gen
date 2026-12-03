@@ -133,6 +133,8 @@ class MissionCoordinatorNode(Node):
         self._last_result_snapshot: Dict[str, Any] = {}
         self._active_bt_goal_handle = None
         self._abort_requested_session = ''
+        # Cancels the service call or context gather the mission is currently awaiting.
+        self._inflight_cancel = None
         self._action_callback_group = ReentrantCallbackGroup()
         self._service_callback_group = ReentrantCallbackGroup()
 
@@ -271,10 +273,10 @@ class MissionCoordinatorNode(Node):
             enable_mission_reasoner=bool(declare('enable_mission_reasoner', True)),
             require_operator_accept=bool(declare('require_operator_accept', True)),
             demo_mode=bool(declare('demo_mode', True)),
-            llm_timeout_sec=float(declare('llm_timeout_sec', 45.0)),
+            llm_timeout_sec=float(declare('llm_timeout_sec', 60.0)),
             selection_timeout_sec=float(declare('selection_timeout_sec', 15.0)),
             gather_timeout_sec=float(declare('gather_timeout_sec', 15.0)),
-            payload_timeout_sec=float(declare('payload_timeout_sec', 20.0)),
+            payload_timeout_sec=float(declare('payload_timeout_sec', 300.0)),
             plan_review_timeout_sec=float(declare('plan_review_timeout_sec', 45.0)),
             bt_timeout_sec=float(declare('bt_timeout_sec', 120.0)),
             spin_period_sec=float(declare('spin_period_sec', 0.1)),
@@ -357,6 +359,7 @@ class MissionCoordinatorNode(Node):
             self._active_session_id = ''
             self._active_bt_goal_handle = None
             self._abort_requested_session = ''
+            self._inflight_cancel = None
         if session_id:
             self._operator_feedback.pop(session_id, None)
             self._refinement_history.pop(session_id, None)
@@ -452,6 +455,7 @@ class MissionCoordinatorNode(Node):
             active_session = self._active_session_id
             lifecycle_state = self._lifecycle_state
             bt_goal_handle = self._active_bt_goal_handle
+            inflight_cancel = self._inflight_cancel
 
         if not active_session:
             return False, 'No active mission to abort.'
@@ -474,6 +478,11 @@ class MissionCoordinatorNode(Node):
 
         if bt_goal_handle is not None:
             bt_goal_handle.cancel_goal_async()
+            self._publish_status(f'Abort requested for session={active_session}.')
+            return True, f'Abort requested for session={active_session}.'
+
+        if inflight_cancel is not None:
+            inflight_cancel()
             self._publish_status(f'Abort requested for session={active_session}.')
             return True, f'Abort requested for session={active_session}.'
 
@@ -524,6 +533,10 @@ class MissionCoordinatorNode(Node):
 
     def _cancel_callback(self, goal_handle) -> CancelResponse:
         self.get_logger().info('Cancel request received.')
+        self._request_abort(
+            self._normalize_session_id(goal_handle.request.session_id),
+            'MissionCommand cancel requested.',
+        )
         return CancelResponse.ACCEPT
 
     async def _execute_mission(self, goal_handle) -> MissionCommand.Result:
@@ -563,6 +576,8 @@ class MissionCoordinatorNode(Node):
                 return result
 
             candidate_trees = await self._validate_mission(goal)
+            if self._abort_requested(session_id, goal_handle):
+                return self._finish_aborted(goal_handle, result)
             if candidate_trees is None:
                 goal_handle.succeed()
                 self._set_lifecycle_state(self.STATE_FAILED)
@@ -573,6 +588,8 @@ class MissionCoordinatorNode(Node):
             self._set_lifecycle_state(self.STATE_SELECTING_TREE)
             self._publish_active_subtree('selecting_tree')
             selected_tree = await self._select_behavior_tree(goal, candidate_trees)
+            if self._abort_requested(session_id, goal_handle):
+                return self._finish_aborted(goal_handle, result)
             if not selected_tree:
                 goal_handle.succeed()
                 self._set_lifecycle_state(self.STATE_FAILED)
@@ -585,6 +602,8 @@ class MissionCoordinatorNode(Node):
             self._set_lifecycle_state(self.STATE_GATHERING_CONTEXT)
             self._publish_status(f'Gathering context for {selected_tree}.')
             gather_result = await self._gather_context(selected_tree, goal)
+            if self._abort_requested(session_id, goal_handle):
+                return self._finish_aborted(goal_handle, result)
             if not gather_result or not gather_result.success:
                 goal_handle.succeed()
                 self._set_lifecycle_state(self.STATE_FAILED)
@@ -599,6 +618,8 @@ class MissionCoordinatorNode(Node):
             self._set_lifecycle_state(self.STATE_BUILDING_PAYLOAD)
             self._publish_status(f'Building payload for {selected_tree}.')
             payload_response = await self._create_payload(selected_tree, goal, gather_result)
+            if self._abort_requested(session_id, goal_handle):
+                return self._finish_aborted(goal_handle, result)
             if payload_response is None:
                 goal_handle.succeed()
                 self._set_lifecycle_state(self.STATE_FAILED)
@@ -616,6 +637,8 @@ class MissionCoordinatorNode(Node):
                 payload_response,
                 operator_feedback=self._operator_feedback.get(session_id, ''),
             )
+            if self._abort_requested(session_id, goal_handle):
+                return self._finish_aborted(goal_handle, result)
             auto_review_refinements = 0
             while (
                 self._plan_review_status(plan_review) == 'reject'
@@ -646,6 +669,8 @@ class MissionCoordinatorNode(Node):
                     payload_response,
                     operator_feedback=feedback_text,
                 )
+            if self._abort_requested(session_id, goal_handle):
+                return self._finish_aborted(goal_handle, result)
 
             if self._route_is_blocked(payload_response, plan_review):
                 goal_handle.succeed()
@@ -676,15 +701,8 @@ class MissionCoordinatorNode(Node):
                 if should_execute:
                     break
 
-                with self._state_lock:
-                    aborted = self._abort_requested_session == session_id
-                if aborted:
-                    goal_handle.succeed()
-                    self._set_lifecycle_state(self.STATE_CANCELED)
-                    result.accepted = False
-                    result.outcome_message = 'Mission aborted by operator.'
-                    self._publish_status(result.outcome_message)
-                    return result
+                if self._abort_requested(session_id, goal_handle):
+                    return self._finish_aborted(goal_handle, result)
 
                 feedback_text = (self._operator_feedback.get(session_id, '') or '').strip()
                 if not feedback_text:
@@ -704,6 +722,8 @@ class MissionCoordinatorNode(Node):
                     refinement_iteration,
                     payload_response,
                 )
+                if self._abort_requested(session_id, goal_handle):
+                    return self._finish_aborted(goal_handle, result)
                 if refined is None:
                     goal_handle.succeed()
                     self._set_lifecycle_state(self.STATE_FAILED)
@@ -721,6 +741,8 @@ class MissionCoordinatorNode(Node):
                     payload_response,
                     operator_feedback=feedback_text,
                 )
+                if self._abort_requested(session_id, goal_handle):
+                    return self._finish_aborted(goal_handle, result)
 
             self._set_lifecycle_state(self.STATE_EXECUTING)
             self._log_debug(f'Selected tree {selected_tree}, dispatching to BT executor.')
@@ -728,7 +750,10 @@ class MissionCoordinatorNode(Node):
                 selected_tree, goal, payload_response.payload_json
             )
 
-            goal_handle.succeed()
+            if aborted and goal_handle.is_cancel_requested:
+                goal_handle.canceled()
+            else:
+                goal_handle.succeed()
             success = node_status == NodeStatus.SUCCESS and not aborted
             result.accepted = success
             result.outcome_message = executor_message
@@ -765,6 +790,35 @@ class MissionCoordinatorNode(Node):
             self._clear_active_session()
             self._set_lifecycle_state(self.STATE_IDLE)
             self._publish_active_subtree('idle')
+
+    def _abort_requested(self, session_id: str, goal_handle=None) -> bool:
+        if goal_handle is not None and goal_handle.is_cancel_requested:
+            return True
+        with self._state_lock:
+            return self._abort_requested_session == session_id
+
+    def _finish_aborted(self, goal_handle, result) -> MissionCommand.Result:
+        if goal_handle.is_cancel_requested:
+            goal_handle.canceled()
+        else:
+            goal_handle.succeed()
+        self._set_lifecycle_state(self.STATE_CANCELED)
+        result.accepted = False
+        result.outcome_message = 'Mission aborted by operator.'
+        self._publish_status(result.outcome_message)
+        return result
+
+    def _track_inflight(self, cancel) -> None:
+        """Register how to cancel the awaited call; cancel at once if abort is pending."""
+        with self._state_lock:
+            self._inflight_cancel = cancel
+            abort_pending = bool(self._abort_requested_session)
+        if abort_pending:
+            cancel()
+
+    def _clear_inflight(self) -> None:
+        with self._state_lock:
+            self._inflight_cancel = None
 
     # endregion
 
@@ -866,7 +920,20 @@ class MissionCoordinatorNode(Node):
         request.user_command = goal.command or ''
         request.context_json = self._mission_reasoner_context_json(goal)
         request.tree_catalog_json = self._build_reasoner_tree_catalog_json()
-        response = await self._call_service(self._mission_reasoner_client, request)
+        try:
+            response = await self._call_service_with_timeout(
+                self._mission_reasoner_client,
+                request,
+                self.params.llm_timeout_sec,
+            )
+        except TimeoutError:
+            message = (
+                f'Mission reasoner timed out after {self.params.llm_timeout_sec:.1f}s; '
+                'refusing mission before selection.'
+            )
+            self.get_logger().warn(message)
+            self._publish_status(message)
+            return None
         if response is None:
             message = 'Mission reasoner returned no response.'
             self._publish_status(message)
@@ -1324,7 +1391,16 @@ class MissionCoordinatorNode(Node):
             self._publish_status('Context gatherer rejected the goal.')
             return None
         result_future = goal_handle.get_result_async()
-        result = await result_future
+
+        def _cancel_gather():
+            goal_handle.cancel_goal_async()
+            result_future.cancel()
+
+        self._track_inflight(_cancel_gather)
+        try:
+            result = await result_future
+        finally:
+            self._clear_inflight()
         if result is None:
             self._publish_status('Context gatherer result unavailable.')
             return None
@@ -1382,7 +1458,19 @@ class MissionCoordinatorNode(Node):
             f'context_bytes={context_size}, attachments={len(request.attachment_uris)})'
         )
         self._log_debug('Calling CreatePayload service.')
-        response = await self._call_service(self._create_payload_client, request)
+        try:
+            response = await self._call_service_with_timeout(
+                self._create_payload_client,
+                request,
+                self.params.payload_timeout_sec,
+            )
+        except TimeoutError:
+            message = (
+                f'CreatePayload timed out after {self.params.payload_timeout_sec:.1f}s.'
+            )
+            self.get_logger().warn(message)
+            self._publish_status(message)
+            return None
         if response is None:
             self._publish_status('CreatePayload returned no response.')
             return None
@@ -1716,6 +1804,10 @@ class MissionCoordinatorNode(Node):
             return NodeStatus.FAILURE, 'BT executor rejected the goal.', False
         with self._state_lock:
             self._active_bt_goal_handle = goal_handle
+            abort_requested = self._abort_requested_session == session_id
+        if abort_requested:
+            # Abort arrived while the goal was being sent and saw no handle to cancel.
+            goal_handle.cancel_goal_async()
         result_future = goal_handle.get_result_async()
         result = await result_future
         with self._state_lock:
@@ -1775,17 +1867,17 @@ class MissionCoordinatorNode(Node):
         self.get_logger().warn('BT executor action server unavailable.')
         return False
 
-    async def _call_service(self, client, request):
-        return await client.call_async(request)
-
     async def _call_service_with_timeout(self, client, request, timeout_sec: float):
         # Await the rclpy future directly so the task sleeps until the response or the
         # one-shot timer cancels it; a cancelled future resumes the awaiting task.
         future = client.call_async(request)
+        timed_out = False
 
         def _on_timeout():
+            nonlocal timed_out
             timer.cancel()
             if not future.done():
+                timed_out = True
                 future.cancel()
 
         timer = self.create_timer(
@@ -1793,12 +1885,15 @@ class MissionCoordinatorNode(Node):
             _on_timeout,
             callback_group=self._service_callback_group,
         )
+        # An abort cancels the future too; the call then returns None.
+        self._track_inflight(future.cancel)
         try:
             result = await future
         finally:
+            self._clear_inflight()
             timer.cancel()
             self.destroy_timer(timer)
-        if future.cancelled():
+        if timed_out:
             raise TimeoutError(f'service call timed out after {timeout_sec:.1f}s')
         return result
 

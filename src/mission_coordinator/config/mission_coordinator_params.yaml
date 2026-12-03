@@ -25,10 +25,10 @@
       enable_debug_logging: false
 
       # Timing
-      llm_timeout_sec: 45.0
+      llm_timeout_sec: 60.0  # mission_reasoner call; keep above its llm_extraction_timeout_sec (45 s).
       selection_timeout_sec: 15.0
       gather_timeout_sec: 120.0
-      payload_timeout_sec: 20.0
+      payload_timeout_sec: 300.0  # CreatePayload may call the LLM several times (120 s each).
       plan_review_timeout_sec: 45.0
       bt_timeout_sec: 120.0
       spin_period_sec: 0.1
