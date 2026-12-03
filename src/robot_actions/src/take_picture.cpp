@@ -137,14 +137,7 @@ bool TakePicture::save_image(
   const sensor_msgs::msg::Image::SharedPtr & image, const std::string & path)
 {
   try {
-    cv_bridge::CvImagePtr cv_ptr;
-    if (image->encoding == "rgb8") {
-      cv_ptr = cv_bridge::toCvCopy(image, "bgr8");
-    } else if (image->encoding == "bgr8") {
-      cv_ptr = cv_bridge::toCvCopy(image, "bgr8");
-    } else {
-      cv_ptr = cv_bridge::toCvCopy(image, "bgr8");
-    }
+    const auto cv_ptr = cv_bridge::toCvCopy(image, "bgr8");
     if (!cv::imwrite(path, cv_ptr->image)) {
       RCLCPP_ERROR(get_logger(), "TakePicture -> cv::imwrite failed for %s", path.c_str());
       return false;

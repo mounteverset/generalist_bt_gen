@@ -1,0 +1,10 @@
+# Applied by generalist_bringup.launch.py on top of the single base file
+# bt_executor/config/bt_executor_params.yaml. Keep only keys that differ from it.
+bt_action_server:
+  ros__parameters:
+    # Base value is 10000 ms; the bringup has used 1000 ms so far.
+    ros_plugins_timeout: 1000
+    # Clearpath simulation odometry. The base file uses the robot's
+    # /target/odometry/fused.
+    distance_traveled_odom_topic: /a200_0000/platform/odom/filtered
+    get_current_pose_odom_topic: /a200_0000/platform/odom/filtered

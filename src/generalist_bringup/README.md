@@ -1,6 +1,6 @@
 # generalist_bringup
 
-Holds project-wide configuration bundles and launch files. Use the `generalist_bringup.launch.py` entrypoint to start the default behavior tree executor with the shared parameter file located in `config/bt_executor_params.yaml`.
+Holds project-wide configuration bundles and launch files. Use the `generalist_bringup.launch.py` entrypoint to start the default behavior tree executor. It loads the single base parameter file `bt_executor/config/bt_executor_params.yaml` (launch argument `bt_executor_params`) and then `config/bt_executor_overrides.yaml` from this package (launch argument `bt_executor_overrides`), which only holds the values that differ for this bringup: the Clearpath simulation odometry topics and a 1000 ms `ros_plugins_timeout`. For the real robot, pass an override file without the simulation odometry topics.
 
 For BlueBoat, start MAVROS with the hardware UDP endpoint:
 

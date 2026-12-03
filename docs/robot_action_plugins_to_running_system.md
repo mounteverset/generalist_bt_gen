@@ -79,8 +79,8 @@ finds `install/robot_actions/lib` after `colcon build`.
 
 If you move plugin libraries or split them into another package, update:
 
-- `src/bt_executor/config/bt_executor_params.yaml`
-- `src/generalist_bringup/config/bt_executor_params.yaml`
+- `src/bt_executor/config/bt_executor_params.yaml` (the bringup launch layers
+  `src/generalist_bringup/config/bt_executor_overrides.yaml` on top of it)
 
 The executor scans each `.so` in those directories and calls `BT::LoadPlugin`.
 Successful startup logs include:

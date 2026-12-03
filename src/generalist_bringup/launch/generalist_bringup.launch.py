@@ -11,7 +11,8 @@ from ament_index_python.packages import get_package_share_directory
 
 
 def generate_launch_description():
-    bt_executor_params = Path(get_package_share_directory('generalist_bringup')) / 'config' / 'bt_executor_params.yaml'
+    bt_executor_params = Path(get_package_share_directory('bt_executor')) / 'config' / 'bt_executor_params.yaml'
+    bt_executor_overrides = Path(get_package_share_directory('generalist_bringup')) / 'config' / 'bt_executor_overrides.yaml'
     mission_params = Path(get_package_share_directory('mission_coordinator')) / 'config' / 'mission_coordinator_params.yaml'
     ui_params = Path(get_package_share_directory('user_interface')) / 'config' / 'chat_params.yaml'
     llm_params = Path(get_package_share_directory('llm_interface')) / 'config' / 'llm_interface_params.yaml'
@@ -22,7 +23,12 @@ def generate_launch_description():
     params_file_arg = DeclareLaunchArgument(
         'bt_executor_params',
         default_value=str(bt_executor_params),
-        description='Path to the bt_executor parameter file.'
+        description='Path to the base bt_executor parameter file.'
+    )
+    overrides_file_arg = DeclareLaunchArgument(
+        'bt_executor_overrides',
+        default_value=str(bt_executor_overrides),
+        description='bt_executor parameters applied on top of bt_executor_params.'
     )
     mission_params_arg = DeclareLaunchArgument(
         'mission_coordinator_params',
@@ -88,7 +94,10 @@ def generate_launch_description():
         executable='bt_executor_node',
         #name='bt_action_server',
         output='screen',
-        parameters=[LaunchConfiguration('bt_executor_params')]
+        parameters=[
+            LaunchConfiguration('bt_executor_params'),
+            LaunchConfiguration('bt_executor_overrides'),
+        ]
     )
 
     llm_interface_node = Node(
@@ -207,6 +216,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         params_file_arg,
+        overrides_file_arg,
         mission_params_arg,
         ui_params_arg,
         llm_params_arg,
