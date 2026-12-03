@@ -261,7 +261,8 @@ shore paths.
   Groot2 port, BT XML directories, plugin directories, and the default
   `FollowGPSWaypoints` action.
 - `bt_executor` custom parameters configure plugin discovery, Nav2/service names,
-  status topics, debug logging, and failure handling.
+  status topics, and debug logging. A BT `FAILURE` always ends the execution;
+  the executor does not restart trees.
 - `mission_coordinator` parameters configure the mission action, services,
   context gather action, BT executor action, timeouts, tree metadata file, demo
   mode, and known tree catalog.
