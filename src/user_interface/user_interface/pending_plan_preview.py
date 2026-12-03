@@ -353,7 +353,9 @@ def _waypoint_from_dict(raw_waypoint: Dict[str, Any]) -> Optional[Dict[str, Any]
             break
 
     latitude = _coerce_float(
-        raw_waypoint.get('lat', raw_waypoint.get('latitude', position.get('lat', position.get('latitude'))))
+        raw_waypoint.get(
+            'lat', raw_waypoint.get('latitude', position.get('lat', position.get('latitude')))
+        )
     )
     longitude = _coerce_float(
         raw_waypoint.get('lon', raw_waypoint.get('longitude', raw_waypoint.get('lng', position.get(
@@ -460,8 +462,14 @@ def _map_preview_from_entry(
         'source_key': source_key,
         'uri': uri,
         'image_url': artifact_url_builder(uri),
-        'width': entry.get('width') or map_metadata.get('width') or map_metadata.get('image_width_px'),
-        'height': entry.get('height') or map_metadata.get('height') or map_metadata.get('image_height_px'),
+        'width': (
+            entry.get('width') or map_metadata.get('width') or map_metadata.get('image_width_px')
+        ),
+        'height': (
+            entry.get('height')
+            or map_metadata.get('height')
+            or map_metadata.get('image_height_px')
+        ),
         'resolution': (
             entry.get('resolution')
             or map_metadata.get('resolution_m_per_px')
@@ -612,7 +620,10 @@ def _has_valid_bounds(bounds: Any) -> bool:
 
 
 def _has_lat_lon(waypoint: Dict[str, Any]) -> bool:
-    return _coerce_float(waypoint.get('lat')) is not None and _coerce_float(waypoint.get('lon')) is not None
+    return (
+        _coerce_float(waypoint.get('lat')) is not None
+        and _coerce_float(waypoint.get('lon')) is not None
+    )
 
 
 def _looks_like_lat_lon(latitude: Optional[float], longitude: Optional[float]) -> bool:
