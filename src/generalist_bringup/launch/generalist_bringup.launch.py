@@ -77,6 +77,14 @@ def generate_launch_description():
         default_value='false',
         description='Use simulation time.'
     )
+    use_dummy_temperature_arg = DeclareLaunchArgument(
+        'use_dummy_temperature',
+        default_value='false',
+        description=(
+            'Start a simulated /log_temperature service that always succeeds without a '
+            'sensor. Only for simulation; never enable it on the robot.'
+        )
+    )
 
     use_sim_time = SetParameter(
         'use_sim_time',
@@ -192,12 +200,15 @@ def generate_launch_description():
     )
 
     dummy_log_temperature_node = Node(
+        condition=IfCondition(LaunchConfiguration('use_dummy_temperature')),
         package='generalist_bringup',
         executable='dummy_log_temperature_node',
         name='dummy_log_temperature',
         output='screen',
     )
 
+    # Bridges a real temperature topic and reports failure until a sample arrives,
+    # so it cannot fake measurements; the BlueBoat tree needs it.
     blueboat_temperature_service_node = Node(
         package='generalist_bringup',
         executable='blueboat_temperature_service.py',
@@ -217,6 +228,7 @@ def generate_launch_description():
         use_cli_arg,
         demo_mode_arg,
         use_sim_time_arg,
+        use_dummy_temperature_arg,
         use_sim_time,
         bt_executor_node,
         llm_interface_node,

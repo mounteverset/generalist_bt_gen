@@ -185,6 +185,9 @@ We provide a tmux script to manage multiple ROS nodes simultaneously:
 # When done: ./scripts/tmux_ros_launch.sh kill
 ```
 
+The script launches the stack with `use_dummy_temperature:=true`, which starts a
+simulated `/log_temperature` service. The default bringup does not start it.
+
 This creates a session with 5 windows:
 - **sim** - Husky simulation (Gazebo Harmonic)
 - **bt_stack** - Behavior tree executor + coordinator

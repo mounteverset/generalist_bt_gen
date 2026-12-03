@@ -43,7 +43,7 @@ tmux -S "$SOCKET" new-window -t "$SESSION:1" -n "bt_stack"
 tmux -S "$SOCKET" send-keys -t "$SESSION:1" "source /opt/ros/jazzy/setup.bash" Enter
 tmux -S "$SOCKET" send-keys -t "$SESSION:1" "source ${WORKSPACE}/install/setup.bash" Enter
 tmux -S "$SOCKET" send-keys -t "$SESSION:1" "echo '=== Launching BT Stack ==='" Enter
-tmux -S "$SOCKET" send-keys -t "$SESSION:1" "ros2 launch generalist_bringup generalist_bringup.launch.py" Enter
+tmux -S "$SOCKET" send-keys -t "$SESSION:1" "ros2 launch generalist_bringup generalist_bringup.launch.py use_dummy_temperature:=true" Enter
 
 # Window 3: Web UI Access
 tmux -S "$SOCKET" new-window -t "$SESSION:2" -n "web_ui"
