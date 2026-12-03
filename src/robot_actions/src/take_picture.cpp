@@ -1,6 +1,7 @@
 #include "robot_actions/take_picture.hpp"
 
 #include "robot_actions/common.hpp"
+#include "robot_actions/output_path_utils.hpp"
 
 #include "cv_bridge/cv_bridge.hpp"
 #include <opencv2/imgcodecs.hpp>
@@ -65,6 +66,21 @@ BT::NodeStatus TakePicture::tick()
   auto filename_prefix = getInput<std::string>("filename_prefix").value_or("photo");
   const auto timeout_ms = getInput<int>("timeout_ms").value_or(1000);
 
+  // output_directory / filename_prefix can come from the LLM payload.
+  std::string resolved_directory;
+  if (!is_path_within_roots(output_directory, allowed_output_roots(node_), resolved_directory)) {
+    RCLCPP_ERROR(
+      get_logger(), "TakePicture -> output_directory '%s' is outside allowed_output_roots.",
+      output_directory.c_str());
+    return BT::NodeStatus::FAILURE;
+  }
+  if (!is_safe_filename_prefix(filename_prefix)) {
+    RCLCPP_ERROR(
+      get_logger(), "TakePicture -> filename_prefix '%s' must not contain '/' or '..'.",
+      filename_prefix.c_str());
+    return BT::NodeStatus::FAILURE;
+  }
+
   sensor_msgs::msg::Image image_msg;
   const auto timeout = std::chrono::milliseconds(std::max(0, timeout_ms));
   auto wait_node = make_wait_node();
@@ -79,6 +95,13 @@ BT::NodeStatus TakePicture::tick()
   }
 
   auto image = std::make_shared<sensor_msgs::msg::Image>(std::move(image_msg));
+  std::string directory_error;
+  if (!create_output_directory(output_directory, directory_error)) {
+    RCLCPP_ERROR(
+      get_logger(), "TakePicture -> cannot create output directory '%s': %s",
+      output_directory.c_str(), directory_error.c_str());
+    return BT::NodeStatus::FAILURE;
+  }
   const auto output_path = build_output_path(output_directory, filename_prefix);
   if (!save_image(image, output_path)) {
     return BT::NodeStatus::FAILURE;
@@ -104,7 +127,6 @@ rclcpp::Node::SharedPtr TakePicture::make_wait_node() const
 std::string TakePicture::build_output_path(
   const std::string & directory, const std::string & prefix) const
 {
-  std::filesystem::create_directories(directory);
   const auto now = std::chrono::system_clock::now();
   const auto now_time = std::chrono::system_clock::to_time_t(now);
   const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(
