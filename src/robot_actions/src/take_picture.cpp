@@ -5,7 +5,6 @@
 
 #include "cv_bridge/cv_bridge.hpp"
 #include <opencv2/imgcodecs.hpp>
-#include <rclcpp/wait_for_message.hpp>
 
 #include <chrono>
 #include <algorithm>
@@ -81,20 +80,20 @@ BT::NodeStatus TakePicture::tick()
     return BT::NodeStatus::FAILURE;
   }
 
-  sensor_msgs::msg::Image image_msg;
+  // The subscription persists across ticks, so in steady state a frame at most
+  // timeout_ms old is already cached and tick() does not block the tree.
   const auto timeout = std::chrono::milliseconds(std::max(0, timeout_ms));
-  auto wait_node = make_wait_node();
-  const bool received = rclcpp::wait_for_message<sensor_msgs::msg::Image>(
-    image_msg, wait_node, image_topic, timeout, rclcpp::SensorDataQoS());
+  image_cache_.ensure_subscribed(node_, image_topic, rclcpp::SensorDataQoS());
+  const auto image_msg = image_cache_.fresh(timeout, timeout);
 
-  if (!received) {
+  if (!image_msg) {
     RCLCPP_ERROR(
       get_logger(), "TakePicture -> no image received on topic '%s' within %d ms.",
       image_topic.c_str(), timeout_ms);
     return BT::NodeStatus::FAILURE;
   }
 
-  auto image = std::make_shared<sensor_msgs::msg::Image>(std::move(image_msg));
+  auto image = std::make_shared<sensor_msgs::msg::Image>(*image_msg);
   std::string directory_error;
   if (!create_output_directory(output_directory, directory_error)) {
     RCLCPP_ERROR(
@@ -111,17 +110,6 @@ BT::NodeStatus TakePicture::tick()
     RCLCPP_INFO(get_logger(), "TakePicture -> saved RGB image to %s", output_path.c_str());
   }
   return BT::NodeStatus::SUCCESS;
-}
-
-rclcpp::Node::SharedPtr TakePicture::make_wait_node() const
-{
-  rclcpp::NodeOptions options;
-  options.context(node_->get_node_options().context());
-  options.use_global_arguments(false);
-  options.start_parameter_services(false);
-  options.start_parameter_event_publisher(false);
-  return std::make_shared<rclcpp::Node>(
-    "take_picture_wait_node", node_->get_namespace(), options);
 }
 
 std::string TakePicture::build_output_path(

@@ -4,6 +4,7 @@
 #include <behaviortree_ros2/ros_node_params.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include "robot_actions/message_cache.hpp"
 
 #include <optional>
 #include <string>
@@ -35,13 +36,11 @@ private:
   bool read_inputs();
   bool read_next_odom(Pose2D & pose);
   double distance_between(const Pose2D & a, const Pose2D & b) const;
-  rclcpp::Node::SharedPtr make_wait_node() const;
   BT::NodeStatus update_distance();
   void reset_measurement_state();
 
   rclcpp::Node::SharedPtr node_;
-  rclcpp::Node::SharedPtr wait_node_;
-  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
+  MessageCache<nav_msgs::msg::Odometry> odom_cache_;
   bool enable_debug_logging_{false};
 
   std::string default_odom_topic_{"/target/odometry/fused"};
