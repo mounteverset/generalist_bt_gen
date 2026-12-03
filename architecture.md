@@ -291,11 +291,6 @@ shore paths.
   `config/system_description.yaml` and can use
   `/llm_interface/extract_mission_requirements` as a semantic parser.
 
-Some declared parameters are reserved or only partially wired today, including
-`llm_plan_service`, `context_snapshot_service`, `enable_context_snapshot`,
-`payload_timeout_sec`, `bt_timeout_sec`, `transcript_directory`, and
-`feedback_rate_hz`.
-
 ## Planned or Partially Implemented Extension Points
 
 These are present as interfaces, metadata, or plan documents, but not as a
