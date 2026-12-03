@@ -364,3 +364,77 @@ def test_openrouter_reviewer_can_omit_temperature(monkeypatch):
 
     assert 'temperature' not in calls[0]
     assert calls[0]['reasoning'] == {'effort': 'xhigh'}
+
+
+def _llm_review_with_pass(render_info):
+    node = PlanReviewerNode.__new__(PlanReviewerNode)
+    node._invoke_llm = lambda _review_input, _image_path: json.dumps(
+        {
+            'status': 'pass',
+            'summary': 'Looks fine.',
+            'findings': [],
+            'recommended_action': 'submit_to_operator',
+        }
+    )
+    review_input = {'map_available': True, 'waypoints': [], 'context_snapshot': {}}
+    return node._review_with_llm(review_input, render_info), review_input
+
+
+def test_llm_review_cannot_pass_waypoint_off_the_map():
+    review, review_input = _llm_review_with_pass(
+        {
+            'waypoint_pixels': [
+                {
+                    'index': 2,
+                    'pixel_x': 140.0,
+                    'pixel_y': 20.0,
+                    'in_bounds': False,
+                    'reason': 'Projected waypoint is outside the map image bounds.',
+                }
+            ],
+            'waypoint_area_checks': [],
+        }
+    )
+
+    assert review['status'] == 'reject'
+    assert review['recommended_action'] == 'block'
+    assert [(f['guard'], f['waypoint_indices']) for f in review['findings']] == [
+        ('waypoint_off_map', [2])
+    ]
+    assert review_input['deterministic_findings'] == review['findings']
+
+
+def test_llm_review_cannot_pass_waypoint_outside_area_polygon():
+    review, _review_input = _llm_review_with_pass(
+        {
+            'waypoint_pixels': [
+                {'index': 1, 'pixel_x': 10.0, 'pixel_y': 20.0, 'in_bounds': True}
+            ],
+            'waypoint_area_checks': [{'index': 1, 'in_area': False}],
+        }
+    )
+
+    assert review['status'] == 'reject'
+    assert [(f['guard'], f['category']) for f in review['findings']] == [
+        ('outside_area_polygon', 'mission_fulfillment')
+    ]
+
+
+def test_llm_error_fallback_does_not_duplicate_deterministic_findings():
+    node = PlanReviewerNode.__new__(PlanReviewerNode)
+
+    def failing_llm(_review_input, _image_path):
+        raise RuntimeError('provider down')
+
+    node._invoke_llm = failing_llm
+    node.get_logger = lambda: SimpleNamespace(warning=lambda *_: None)
+    render_info = {
+        'waypoint_pixels': [{'index': 1, 'pixel_x': None, 'in_bounds': False}],
+        'waypoint_area_checks': [],
+    }
+
+    review = node._review_with_llm(
+        {'map_available': True, 'waypoints': [], 'context_snapshot': {}}, render_info
+    )
+
+    assert [f['guard'] for f in review['findings']] == ['waypoint_off_map']
